@@ -1,5 +1,6 @@
 name: Validate Docs creation response
 on:
+  workflow_dispatch:
   push:
     branches:
       - validation/docs-create-response-20261129
