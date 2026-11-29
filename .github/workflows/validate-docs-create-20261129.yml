@@ -1,0 +1,59 @@
+name: Validate Docs creation response
+on:
+  push:
+    branches:
+      - validation/docs-create-response-20261129
+permissions:
+  contents: read
+jobs:
+  validate:
+    name: Exact-commit Docs response regression and changed checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      EXPECTED_COMMIT: b286b5f31289c5364fb5bf2b18ff51a7e09a2ada
+      BASE_COMMIT: f6e561e9ec050afbaa5bfb55bfac4b31dc394f6c
+    steps:
+      - name: Checkout exact contribution commit
+        uses: actions/checkout@v6
+        with:
+          repository: Afloat16/orca
+          ref: b286b5f31289c5364fb5bf2b18ff51a7e09a2ada
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify contribution identity
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+          git diff --stat "$BASE_COMMIT" HEAD
+      - name: Install repository toolchain and locked dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+          persist-native-cache: 'false'
+      - name: Prove the regression against unchanged base source
+        run: |
+          git show "$BASE_COMMIT:src/main/google/google-docs.ts" > src/main/google/google-docs.ts
+          set +e
+          timeout 900 pnpm test src/main/google/google-docs-create.test.ts --maxWorkers=2 --reporter=verbose > "$RUNNER_TEMP/docs-create-red.log" 2>&1
+          result=$?
+          set -e
+          git restore --source="$EXPECTED_COMMIT" -- src/main/google/google-docs.ts
+          cat "$RUNNER_TEMP/docs-create-red.log"
+          test "$result" -eq 1
+          node <<'NODE'
+          const fs = require('node:fs')
+          const output = fs.readFileSync(process.env.RUNNER_TEMP + '/docs-create-red.log', 'utf8').replace(/\x1b\[[0-9;]*m/g, '')
+          if (!output.includes('Unreadable creation response') || !/Tests\s+1 failed/.test(output)) {
+            throw new Error('Expected the single document-creation response regression to fail')
+          }
+          NODE
+      - name: Verify the fixed document creation response
+        run: timeout 900 pnpm test src/main/google/google-docs-create.test.ts --maxWorkers=2
+      - name: Run the repository changed-file gate
+        run: timeout 900 pnpm check:changed --base="$BASE_COMMIT" --maxWorkers=2
+      - name: Verify tracked source remained unchanged
+        run: git diff --exit-code
