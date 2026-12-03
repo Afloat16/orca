@@ -1,0 +1,131 @@
+name: Validate Gmail UTF-16 byte order
+
+on:
+  push:
+    branches:
+      - validate/gmail-utf16-byte-order-20261203
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gmail:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SOURCE_SHA: c956b70d10ab7164f510fa9d4e34df56ed164385
+      SOURCE_TREE: 4da043cb36064bf4a22c606df27886468d305fea
+      PREVIOUS_SHA: c72b29adb665cad24ebb05e207517c74dbe143e4
+      ORCA_BACKGROUND_LAUNCH: '1'
+    steps:
+      - name: Checkout exact existing PR source
+        uses: actions/checkout@v6
+        with:
+          ref: c956b70d10ab7164f510fa9d4e34df56ed164385
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify source identity and delta
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          const files = execFileSync('git', ['diff', '--name-only', process.env.PREVIOUS_SHA, 'HEAD'], { encoding: 'utf8' }).trim().split('\n')
+          assert.deepEqual(files, [
+            'src/main/google/google-gmail-message-charset.test.ts',
+            'src/main/google/google-gmail-message.ts'
+          ])
+          console.log('Source identity and two-file delta verified')
+          JS
+
+      - name: Install the repository toolchain and dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+
+      - name: Require the actual read and draft regression to reject the previous decoder
+        run: |
+          source=src/main/google/google-gmail-message.ts
+          regression=src/main/google/google-gmail-message-charset.test.ts
+          tests_before="$(git hash-object "$regression")"
+          git show "$PREVIOUS_SHA:$source" > "$source"
+          set +e
+          timeout 900 pnpm test "$regression" --maxWorkers=2 \
+            --reporter=json --outputFile="$RUNNER_TEMP/gmail-old.json" \
+            > "$RUNNER_TEMP/gmail-old.log" 2>&1
+          status=$?
+          set -e
+          git restore --source "$SOURCE_SHA" --worktree "$source"
+          cat "$RUNNER_TEMP/gmail-old.log"
+          test "$status" -eq 1
+          test "$(git hash-object "$regression")" = "$tests_before"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'gmail-old.json'), 'utf8'))
+          assert.equal(report.numTotalTests, 1)
+          assert.equal(report.numFailedTests, 1)
+          assert.equal(report.numRuntimeErrorTestSuites ?? 0, 0)
+          const assertions = report.testResults.flatMap(result => result.assertionResults)
+          assert.equal(assertions.length, 1)
+          assert.equal(assertions[0].status, 'failed')
+          assert.match(assertions[0].fullName, /inline and separately stored MIME text/)
+          const messages = assertions[0].failureMessages.join('\n')
+          assert.match(messages, /café/)
+          assert.match(messages, /AssertionError/)
+          console.log('Negative control: the unchanged actual readGmail/saveGmailDraft regression rejects the old decoder')
+          console.log('Recorded text assertion failures:', assertions[0].failureMessages.length)
+          JS
+          git diff --exit-code
+
+      - name: Verify the current decoder through actual reads and draft uploads
+        run: |
+          timeout 900 pnpm test src/main/google/google-gmail-message-charset.test.ts --maxWorkers=2 \
+            --reporter=json --outputFile="$RUNNER_TEMP/gmail-new.json" \
+            | tee "$RUNNER_TEMP/gmail-new.log"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'gmail-new.json'), 'utf8'))
+          assert.equal(report.numTotalTests, 1)
+          assert.equal(report.numPassedTests, 1)
+          assert.equal(report.numFailedTests, 0)
+          assert.equal(report.numRuntimeErrorTestSuites ?? 0, 0)
+          console.log('Current source passes all 16 fixtures through inline/external reads and draft uploads')
+          JS
+
+      - name: Run the required changed-code gate
+        run: |
+          timeout 900 pnpm check:changed --base="$PREVIOUS_SHA" --maxWorkers=2 --timeout=15 \
+            | tee "$RUNNER_TEMP/gmail-check-changed.log"
+
+      - name: Verify unchanged source after checks
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+
+      - name: Upload regression and gate receipts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gmail-utf16-c956b70
+          path: |
+            ${{ runner.temp }}/gmail-old.json
+            ${{ runner.temp }}/gmail-old.log
+            ${{ runner.temp }}/gmail-new.json
+            ${{ runner.temp }}/gmail-new.log
+            ${{ runner.temp }}/gmail-check-changed.log
+          retention-days: 7
+          if-no-files-found: warn
