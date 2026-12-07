@@ -99,12 +99,11 @@ const TabSchema: z.ZodType<Tab> = lazyZodSchema(() =>
   )
 )
 export const DocumentSchema = lazyZodSchema(() =>
-  z.object({
+  DocumentTabSchema.extend({
     documentId: z.string(),
     revisionId: z.string().optional(),
     title: z.string().default(''),
-    tabs: z.array(TabSchema).default([]),
-    body: Segment.optional()
+    tabs: z.array(TabSchema).default([])
   })
 )
 export type GoogleDocument = z.infer<typeof DocumentSchema>
@@ -118,7 +117,7 @@ export function flatTabs(doc: GoogleDocument): Tab[] {
       walk(tab.childTabs ?? [])
     }
   }
-  walk(doc.tabs.length ? doc.tabs : [{ documentTab: { body: doc.body } }])
+  walk(doc.tabs.length ? doc.tabs : [{ documentTab: doc }])
   return all
 }
 
@@ -186,7 +185,20 @@ export function renderDocument(doc: GoogleDocument): { text: string; suggestions
               : text
         ]
       })
-    const body = render(tab.documentTab?.body?.content ?? []).join('\n')
+    const sections = [render(tab.documentTab?.body?.content ?? []).join('\n')]
+    for (const [label, segments] of [
+      ['Header', tab.documentTab?.headers],
+      ['Footer', tab.documentTab?.footers],
+      ['Footnote', tab.documentTab?.footnotes]
+    ] as const) {
+      for (const [id, segment] of Object.entries(segments ?? {})) {
+        const text = render(segment.content).join('\n')
+        if (text.trim()) {
+          sections.push(`=== ${label}: ${id} ===\n${text}`)
+        }
+      }
+    }
+    const body = sections.filter(Boolean).join('\n\n')
     const title = tab.tabProperties?.title
     return tabs.length > 1 && title ? `=== Tab: ${title} ===\n${body}` : body
   })
