@@ -64,9 +64,13 @@ export function timeInstant(value: string, timeZone: string): number | null {
   const local = LOCAL_TIME.exec(value)
   if (local?.[1] && local[2]) {
     // Why: a clock like 25:00 would otherwise reach Intl in zonedInstant and throw a RangeError.
-    return Number.isNaN(Date.parse(`${local[1]}T${local[2]}:00Z`))
-      ? null
-      : zonedInstant(local[1], local[2], timeZone)
+    const wall = Date.parse(`${local[1]}T${local[2]}:00Z`)
+    if (Number.isNaN(wall)) {
+      return null
+    }
+    const instant = zonedInstant(local[1], local[2], timeZone)
+    // A skipped wall time must not silently become an earlier or later appointment.
+    return instant + zoneOffsetMs(instant, timeZone) === wall ? instant : null
   }
   const ms = TIME_WITH_OFFSET.test(value) ? Date.parse(value) : Number.NaN
   return Number.isNaN(ms) ? null : ms
