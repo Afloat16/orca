@@ -39,6 +39,7 @@ export class ChildStdioMcpTransport implements Transport {
       }
     })
     this.child.stdout.on('error', (error) => this.onerror?.(error))
+    this.child.stdout.once('end', () => void this.close())
     this.child.stdin.on('error', (error) => this.onerror?.(error))
     this.child.once('close', () => void this.close())
   }
