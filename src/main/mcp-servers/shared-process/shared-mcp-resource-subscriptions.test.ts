@@ -27,6 +27,23 @@ function harness() {
 const refusal = () => Promise.reject(new McpError(ErrorCode.InternalError, 'busy'))
 
 describe('SharedMcpResourceSubscriptions', () => {
+  it('releases the child watch after an unsubscribed pending subscribe finishes', async () => {
+    const { subscriptions, request, watching } = harness()
+    let finish!: () => void
+    const joins = request(
+      'resources/subscribe',
+      'a',
+      () => new Promise<void>((resolve) => (finish = resolve))
+    )
+    const leaves = request('resources/unsubscribe', 'a')
+    await Promise.resolve()
+    finish()
+    await Promise.all([joins, leaves])
+
+    expect([...subscriptions.subscribers(URI)]).toEqual([])
+    expect(watching()).toBe(false)
+  })
+
   it('keeps the last holder when the child refuses to let go, so a retry asks the child again', async () => {
     const { subscriptions, sent, request } = harness()
     await request('resources/subscribe', 'a')

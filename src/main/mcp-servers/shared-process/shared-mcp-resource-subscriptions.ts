@@ -226,7 +226,12 @@ export class SharedMcpResourceSubscriptions {
       }
       return ours
     }
-    return send().then(
+    // A release must follow the subscribe it releases. A newer first subscriber owns the watch
+    // instead if it arrived while we waited, so its subscription must not be released here.
+    const sent = subscribed
+      ? subscribed.then(() => (this.leaving.get(uri) === token ? send() : {}))
+      : send()
+    return sent.then(
       (result) => {
         current()
         return result
