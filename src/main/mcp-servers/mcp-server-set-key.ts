@@ -12,6 +12,15 @@ export type McpServerIdentity = {
   headers?: unknown
 }
 
+/** Provider maps have no key order; arrays retain theirs, including duplicate env entries. */
+function orderedFields(value: unknown): unknown {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? Object.fromEntries(
+        Object.entries(value).sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      )
+    : value
+}
+
 /**
  * A short keyed digest of the MCP servers an agent launched with, to tell later whether a kept
  * agent still has the set a launch would give it: any change to a server (its url, command,
@@ -35,8 +44,8 @@ export async function mcpServerSetKey(
         server.type ?? null,
         server.command ?? null,
         server.args ?? [],
-        server.env ?? null,
-        server.headers ?? null
+        orderedFields(server.env) ?? null,
+        orderedFields(server.headers) ?? null
       ])
     )
     .sort()
