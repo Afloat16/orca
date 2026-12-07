@@ -149,10 +149,6 @@ async function readBoundedRefContent(
         return { kind: 'unresolved' }
       }
       chunks.push(chunk.subarray(0, bytesRead))
-      // A short read of a regular file is EOF; avoids an extra pread per ref file.
-      if (bytesRead < chunkSize) {
-        break
-      }
     }
     const text = decodeStrictUtf8(chunks.length === 1 ? chunks[0] : Buffer.concat(chunks))
     return text === null
