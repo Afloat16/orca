@@ -138,7 +138,7 @@ export class HttpBridge {
     const id = 'id' in message ? message.id : undefined
     const answer = id !== undefined && !('method' in message)
     const reply = answer ? this.replies.get(id) : undefined
-    if (reply) {
+    if (reply?.upstream === upstream) {
       this.replies.delete(id!)
       reply.resolve(message)
       return
@@ -148,6 +148,9 @@ export class HttpBridge {
       return
     }
     const pending = answer ? this.pending.get(id!) : undefined
+    if (answer && pending?.upstream !== upstream) {
+      return
+    }
     if (answer && !this.pending.delete(id!)) {
       // Already answered or failed on disconnect/replacement: never emit a duplicate reply.
       return
