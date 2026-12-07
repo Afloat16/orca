@@ -273,9 +273,8 @@ export async function respondToCalendarEvent(
       method: 'PATCH',
       url: writeUrl(calendar.id, event.id, true),
       json: {
-        attendees: event.attendees.map((attendee) =>
-          attendee.self ? { ...attendee, responseStatus: response } : attendee
-        )
+        attendeesOmitted: true,
+        attendees: [{ ...self, responseStatus: response }]
       }
     },
     parseGoogleJson(EventSchema)
