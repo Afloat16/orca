@@ -303,6 +303,9 @@ export class GoogleTriggerChecker {
 
   /** False when the run path failed, so the caller keeps its cursor and the next check retries. */
   private async fire(target: GoogleRuleTarget, event: AutomationRunEvent): Promise<boolean> {
+    if (this.stopped) {
+      return false
+    }
     const id = `${target.automationId} ${event.key}`
     if (this.fired.has(id) || !googleTargetStillAllowed(this.deps.bots(), target)) {
       return true
