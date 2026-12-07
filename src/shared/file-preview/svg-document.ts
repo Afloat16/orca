@@ -1,3 +1,5 @@
+import { htmlStartTagEnd } from '../text/html-start-tag-end'
+
 export type SvgIntrinsicSize = { width: number; height: number }
 
 // CSS absolute units in px; percentages and font-relative units have no size outside a page.
@@ -16,9 +18,84 @@ export function isSvgFilePath(filePath: string): boolean {
   return /\.svg$/i.test(filePath)
 }
 
-function readAttribute(tag: string, name: string): string | null {
-  const match = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(tag)
-  return match ? (match[1] ?? match[2] ?? null) : null
+function documentTypeEnd(markup: string, from: number): number {
+  let subsetDepth = 0
+  for (let index = from; index < markup.length; index += 1) {
+    const character = markup[index]
+    if (character === '"' || character === "'") {
+      index = markup.indexOf(character, index + 1)
+      if (index === -1) {
+        return -1
+      }
+    } else if (markup.startsWith('<!--', index)) {
+      const end = markup.indexOf('-->', index + 4)
+      if (end === -1) {
+        return -1
+      }
+      index = end + 2
+    } else if (markup.startsWith('<?', index)) {
+      const end = markup.indexOf('?>', index + 2)
+      if (end === -1) {
+        return -1
+      }
+      index = end + 1
+    } else if (character === '[') {
+      subsetDepth += 1
+    } else if (character === ']') {
+      subsetDepth -= 1
+    } else if (character === '>' && subsetDepth === 0) {
+      return index + 1
+    }
+  }
+  return -1
+}
+
+function readRootAttributeText(markup: string): string | null {
+  let start = markup.charCodeAt(0) === 0xfeff ? 1 : 0
+  while (start < markup.length) {
+    while (/[\t\r\n ]/.test(markup[start] ?? '')) {
+      start += 1
+    }
+    if (markup.startsWith('<!--', start)) {
+      const end = markup.indexOf('-->', start + 4)
+      if (end === -1) {
+        return null
+      }
+      start = end + 3
+    } else if (markup.startsWith('<?', start)) {
+      const end = markup.indexOf('?>', start + 2)
+      if (end === -1) {
+        return null
+      }
+      start = end + 2
+    } else if (markup.startsWith('<!DOCTYPE', start)) {
+      start = documentTypeEnd(markup, start + 9)
+      if (start === -1) {
+        return null
+      }
+    } else {
+      const name = /^<svg(?::svg)?(?=[\t\r\n />])/i.exec(markup.slice(start, start + 9))
+      if (!name) {
+        return null
+      }
+      const attributesStart = start + name[0].length
+      const end = htmlStartTagEnd(markup, attributesStart)
+      return end === -1 ? null : markup.slice(attributesStart, end)
+    }
+  }
+  return null
+}
+
+function readAttributes(attributeText: string): Map<string, string> {
+  const attributes = new Map<string, string>()
+  const pattern = /\s+([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/gy
+  for (let match = pattern.exec(attributeText); match; match = pattern.exec(attributeText)) {
+    const name = match[1].toLowerCase()
+    if (!attributes.has(name)) {
+      attributes.set(name, match[2] ?? match[3])
+    }
+  }
+  return attributes
 }
 
 function readLength(value: string | null): number | null {
@@ -41,16 +118,17 @@ function readViewBox(value: string | null): SvgIntrinsicSize | null {
  * `viewBox` ratio, else the `viewBox` itself. Browsers report 300×150-style defaults instead.
  */
 export function readSvgIntrinsicSize(markup: string): SvgIntrinsicSize | null {
-  const tag = /<svg\b[^>]*>/i.exec(markup)?.[0]
-  if (!tag) {
+  const attributeText = readRootAttributeText(markup)
+  if (attributeText === null) {
     return null
   }
-  const width = readLength(readAttribute(tag, 'width'))
-  const height = readLength(readAttribute(tag, 'height'))
+  const attributes = readAttributes(attributeText)
+  const width = readLength(attributes.get('width') ?? null)
+  const height = readLength(attributes.get('height') ?? null)
   if (width !== null && height !== null) {
     return { width, height }
   }
-  const viewBox = readViewBox(readAttribute(tag, 'viewBox'))
+  const viewBox = readViewBox(attributes.get('viewbox') ?? null)
   if (!viewBox) {
     return null
   }
