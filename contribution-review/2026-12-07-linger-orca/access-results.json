@@ -1,0 +1,54 @@
+{
+  "date": "2026-12-07",
+  "timeZone": "Asia/Shanghai",
+  "upstreamAttempts": [
+    {
+      "repository": "stablyai/orca",
+      "action": "create issue for stdout EOF fix",
+      "error": "GitHub API error 403: {\"message\":\"Resource not accessible by integration\",\"documentation_url\":\"https://docs.github.com/rest/issues/issues#create-an-issue\",\"status\":\"403\"}",
+      "error_code": "FORBIDDEN",
+      "error_data": {
+        "message": "Resource not accessible by integration",
+        "documentation_url": "https://docs.github.com/rest/issues/issues#create-an-issue",
+        "status": "403"
+      }
+    },
+    {
+      "repository": "simplexai-labs/linger",
+      "action": "create pull request for Slack empty-page continuation",
+      "error": "GitHub API error 403: {\"message\":\"Resource not accessible by integration\",\"documentation_url\":\"https://docs.github.com/rest/pulls/pulls#create-a-pull-request\",\"status\":\"403\"}",
+      "error_code": "FORBIDDEN",
+      "error_data": {
+        "message": "Resource not accessible by integration",
+        "documentation_url": "https://docs.github.com/rest/pulls/pulls#create-a-pull-request",
+        "status": "403"
+      }
+    },
+    {
+      "repository": "kornia/kornia",
+      "action": "update #7001 PR description",
+      "error": "GitHub API error 403: {\"message\":\"Resource not accessible by integration\",\"documentation_url\":\"https://docs.github.com/rest/pulls/pulls#update-a-pull-request\",\"status\":\"403\"}",
+      "error_code": "FORBIDDEN",
+      "error_data": {
+        "message": "Resource not accessible by integration",
+        "documentation_url": "https://docs.github.com/rest/pulls/pulls#update-a-pull-request",
+        "status": "403"
+      }
+    }
+  ],
+  "browser": {
+    "connected": false,
+    "result": "No connected browser was found for the originating browser instance."
+  },
+  "forkWrites": {
+    "status": "succeeded",
+    "publishedImprovementBranches": 40
+  },
+  "upstreamPullRequestsCreated": 0,
+  "merged": 0,
+  "permissionDiagnostic": {
+    "app": "GitHub",
+    "appPermission": "Allow all actions",
+    "result": "ChatGPT-side action permission is already enabled. GitHub API upstream writes still return 403. Empty recorded-scope metadata does not establish the actual GitHub grant."
+  }
+}
