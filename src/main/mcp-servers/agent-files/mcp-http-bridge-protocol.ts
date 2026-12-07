@@ -101,3 +101,22 @@ export const cancelledRequestId = (message: JSONRPCMessage): string | number | n
   const id = message.params?.requestId
   return typeof id === 'string' || typeof id === 'number' ? id : null
 }
+
+export function sendBridgeError(
+  transport: Pick<UpstreamTransport, 'send'>,
+  id: string | number,
+  error: unknown
+): void {
+  const message = error instanceof Error ? error.message : String(error)
+  void transport.send({ jsonrpc: '2.0', id, error: { code: -32000, message } }).catch(() => {})
+}
+
+export function failBridgeMessage(
+  transport: Pick<UpstreamTransport, 'send'>,
+  message: JSONRPCMessage,
+  error: unknown
+): void {
+  if (isRequest(message)) {
+    sendBridgeError(transport, message.id, error)
+  }
+}
