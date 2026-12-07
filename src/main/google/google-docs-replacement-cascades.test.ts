@@ -88,3 +88,50 @@ it('refuses a batch whose earlier replacement consumes a later exact match', asy
   ).rejects.toThrow("isn't in the doc")
   expect(doc.saved()).toBe('one two\n')
 })
+
+it('uses the same case folding for simulated replacements and subsequent match counts', async () => {
+  const doc = documentApi('\u1e9e z\n')
+  await expect(
+    replaceInDoc(doc.api, {
+      ref: 'document-123456789012345',
+      pairs: [
+        { old: '\u00df', new: 'z' },
+        { old: 'z', new: 'x' }
+      ]
+    })
+  ).rejects.toThrow('2 times')
+  expect(doc.saved()).toBe('\u1e9e z\n')
+  const contextual = documentApi('A\u03a3A X')
+  await expect(
+    replaceInDoc(contextual.api, {
+      ref: 'document-123456789012345',
+      pairs: [
+        { old: 'A X', new: '' },
+        { old: '\u03a3', new: 'x' }
+      ]
+    })
+  ).rejects.toThrow("isn't in the doc")
+  expect(contextual.saved()).toBe('A\u03a3A X')
+  const expanded = documentApi('\u0130 one two')
+  await expect(
+    replaceInDoc(expanded.api, {
+      ref: 'document-123456789012345',
+      pairs: [
+        { old: 'one', new: 'two' },
+        { old: 'two', new: 'three' }
+      ]
+    })
+  ).rejects.toThrow('2 times')
+  expect(expanded.saved()).toBe('\u0130 one two')
+  const expandedNeedle = documentApi('\u0130 two')
+  await expect(
+    replaceInDoc(expandedNeedle.api, {
+      ref: 'document-123456789012345',
+      pairs: [
+        { old: '\u0130', new: 'two' },
+        { old: 'two', new: 'three' }
+      ]
+    })
+  ).rejects.toThrow('2 times')
+  expect(expandedNeedle.saved()).toBe('\u0130 two')
+})

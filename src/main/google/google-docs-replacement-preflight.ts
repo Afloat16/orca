@@ -1,7 +1,35 @@
-import { escapeRegex } from '../../shared/text/regex-escaping'
 import { findInDocument, type DocText } from './google-docs-text'
 
 export type ReplacePair = { old: string; new: string }
+
+function replaceText(text: DocText, pair: ReplacePair, matchCase: boolean): DocText {
+  const fold = (value: string) => (matchCase ? value : value.toLowerCase())
+  const matches = findInDocument([text], pair.old, matchCase)
+  const width = fold(pair.old).length
+  const from: number[] = []
+  const to: number[] = []
+  if (fold(text.text).length !== text.text.length) {
+    // Case folding can expand a character (for example, dotted capital I). Map the
+    // folded match back to the original text, keeping its surrounding case intact.
+    let offset = 0
+    for (const character of text.text) {
+      const foldedWidth = fold(character).length
+      for (let index = 0; index < foldedWidth; index++) {
+        from.push(offset + (foldedWidth === character.length ? index : 0))
+        to.push(offset + (foldedWidth === character.length ? index + 1 : character.length))
+      }
+      offset += character.length
+    }
+  }
+  const pieces: string[] = []
+  let cursor = 0
+  for (const { start } of matches) {
+    pieces.push(text.text.slice(cursor, from[start] ?? start), pair.new)
+    cursor = to[start + width - 1] ?? start + width
+  }
+  pieces.push(text.text.slice(cursor))
+  return { ...text, text: pieces.join('') }
+}
 
 /** Validate the same successive document states that the atomic Docs batch will edit. */
 export function replacementProblems(
@@ -28,12 +56,7 @@ export function replacementProblems(
       )
     }
     if (index + 1 < pairs.length && count > 0) {
-      const pattern = new RegExp(escapeRegex(pair.old), matchCase ? 'g' : 'gi')
-      texts = texts.map((text) => ({
-        ...text,
-        // A callback keeps replacement dollars literal, like Google's replaceText.
-        text: text.text.replace(pattern, () => pair.new)
-      }))
+      texts = texts.map((text) => replaceText(text, pair, matchCase))
     }
   }
   return problems
