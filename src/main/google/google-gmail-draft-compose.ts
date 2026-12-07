@@ -19,7 +19,7 @@ import {
 } from './google-gmail-read'
 import { parseGmailRef } from './google-gmail-ref'
 import { addressOf, type MimeAttachment, type MimeDraft } from './gmail-mime-message'
-import { splitAddresses } from '../../shared/google/email-address-list'
+import { splitAddresses, withoutAddressComments } from '../../shared/google/email-address-list'
 
 export type GmailDraftArgs = {
   to: string[]
@@ -114,6 +114,16 @@ async function savedAttachments(api: GoogleApi, message: Message): Promise<MimeA
 
 export type Composed = { mime: MimeDraft; threadId?: string; kind: GmailDraftView['kind'] }
 
+/** RFC 5322 permits one parent In-Reply-To to supply ancestry when References is absent. */
+function inheritedReferences(message: Message): string | undefined {
+  const references = header(message, 'References')
+  if (references !== undefined) {
+    return references
+  }
+  const parent = withoutAddressComments(header(message, 'In-Reply-To') ?? '').trim()
+  return /^<[^<>\s@]+@[^<>\s@]+>$/.test(parent) ? parent : undefined
+}
+
 export async function composeReply(api: GoogleApi, args: GmailDraftArgs): Promise<Composed> {
   const original = await originalMessage(api, args.replyTo ?? '')
   const me = api.email.toLowerCase()
@@ -139,6 +149,7 @@ export async function composeReply(api: GoogleApi, args: GmailDraftArgs): Promis
   }
   const to = people([...replyTo, ...args.to], new Set([me]))
   const messageId = header(original, 'Message-ID')
+  const references = [inheritedReferences(original), messageId].filter(Boolean).join(' ')
   return {
     kind: 'reply',
     threadId: original.threadId,
@@ -148,12 +159,8 @@ export async function composeReply(api: GoogleApi, args: GmailDraftArgs): Promis
       bcc: args.bcc,
       subject,
       body: [args.body ?? '', '', quoted(original, await gmailBodyText(api, original))].join('\n'),
-      ...(messageId
-        ? {
-            inReplyTo: messageId,
-            references: [header(original, 'References'), messageId].filter(Boolean).join(' ')
-          }
-        : {}),
+      ...(messageId ? { inReplyTo: messageId } : {}),
+      ...(references ? { references } : {}),
       attachments: []
     }
   }
