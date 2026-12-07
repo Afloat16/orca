@@ -11,7 +11,7 @@ import { columnLetters, columnNumber, quotedTab, splitA1 } from '../../shared/go
 import { TOOL_OUTPUT_MAX_CHARS } from '../../shared/tool-output-limits'
 import { GoogleToolError, parseGoogleJson, type GoogleApi } from './google-api-client'
 import { requireDriveId } from './google-drive-files'
-import { requireUniqueUpsertKeys } from './google-sheets-upsert-keys'
+import { findUniqueUpsertRow, requireUniqueUpsertKeys } from './google-sheets-upsert-keys'
 
 const SHEETS = 'https://sheets.googleapis.com/v4/spreadsheets'
 // Room under the output cap for Orca's own lines around the table.
@@ -263,7 +263,7 @@ export async function upsertSheet(
   const additions: Cell[][] = []
   for (const [rowIndex, row] of rows.entries()) {
     const key = keys[rowIndex]
-    const at = existing.findIndex((line, index) => index > 0 && line[keyIndex] === key)
+    const at = findUniqueUpsertRow(existing, keyIndex, key)
     if (at === -1) {
       additions.push(row)
       continue
