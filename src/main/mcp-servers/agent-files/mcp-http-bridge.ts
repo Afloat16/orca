@@ -5,12 +5,15 @@ import {
   cancelledRequestId,
   createHttpTransport,
   deadline,
+  ForwardedMcpRequests,
+  failBridgeMessage,
   HANDSHAKE_TIMEOUT_MS,
   isInitialize,
   isInitialized,
   isRequest,
   neverReachedServer,
   RECONNECT_ID,
+  sendBridgeError,
   TERMINATE_SESSION_TIMEOUT_MS,
   terminateSessionWithTimeout,
   waitForShutdown,
@@ -40,6 +43,7 @@ export class HttpBridge {
     { upstream: UpstreamTransport; normalize: boolean }
   >()
   private readonly sending = new Set<string | number>()
+  private readonly forwarding = new ForwardedMcpRequests()
   private readonly replies = new Map<
     string | number,
     {
@@ -65,10 +69,11 @@ export class HttpBridge {
     this.stdio.onmessage = (message) => {
       // The handshake goes in order; everything after it goes as it comes, so a long call never
       // holds up a cancellation.
+      const forward = () => this.forwarding.run(message, () => this.forward(message))
       if (isInitialize(message) || isInitialized(message)) {
-        this.handshake = this.handshake.then(() => this.forward(message))
+        this.handshake = this.handshake.then(forward)
       } else {
-        void this.handshake.then(() => this.forward(message))
+        void this.handshake.then(forward)
       }
     }
     await this.stdio.start()
@@ -123,7 +128,7 @@ export class HttpBridge {
     for (const [id, entry] of this.pending) {
       if (entry.upstream === upstream && !this.sending.has(id)) {
         this.pending.delete(id)
-        this.sendError(id, error)
+        sendBridgeError(this.stdio, id, error)
       }
     }
     for (const [id, entry] of this.replies) {
@@ -199,13 +204,16 @@ export class HttpBridge {
     }
     // A message that comes in while the session is being replaced waits for the new one.
     await this.reopening?.catch(() => {})
+    if (this.forwarding.wasCancelled(message)) {
+      return
+    }
     if (this.closed) {
-      this.fail(message, new Error('The MCP bridge closed.'))
+      failBridgeMessage(this.stdio, message, new Error('The MCP bridge closed.'))
       return
     }
     const current = this.upstream
     if (!current) {
-      this.fail(message, new Error('The MCP connection closed.'))
+      failBridgeMessage(this.stdio, message, new Error('The MCP connection closed.'))
       return
     }
     const sentOn = this.generation
@@ -216,12 +224,12 @@ export class HttpBridge {
       // Sent again only when the server provably never ran it: a call cut off mid-answer may have
       // done its work, and running it twice could do it twice.
       if (!neverReachedServer(error)) {
-        this.fail(message, error)
+        failBridgeMessage(this.stdio, message, error)
         return
       }
     }
     if (this.closed) {
-      this.fail(message, new Error('The MCP bridge closed.'))
+      failBridgeMessage(this.stdio, message, new Error('The MCP bridge closed.'))
       return
     }
     try {
@@ -231,23 +239,15 @@ export class HttpBridge {
         })
       }
       await this.reopening
+      if (this.forwarding.wasCancelled(message)) {
+        return
+      }
       if (this.closed || !this.upstream) {
         throw new Error('The MCP connection closed.')
       }
       await this.sendOver(this.upstream, message)
     } catch (error) {
-      this.fail(message, error)
-    }
-  }
-
-  private sendError(id: string | number, error: unknown): void {
-    const message = error instanceof Error ? error.message : String(error)
-    void this.stdio.send({ jsonrpc: '2.0', id, error: { code: -32000, message } }).catch(() => {})
-  }
-
-  private fail(message: JSONRPCMessage, error: unknown): void {
-    if (isRequest(message)) {
-      this.sendError(message.id, error)
+      failBridgeMessage(this.stdio, message, error)
     }
   }
 

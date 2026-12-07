@@ -101,3 +101,50 @@ export const cancelledRequestId = (message: JSONRPCMessage): string | number | n
   const id = message.params?.requestId
   return typeof id === 'string' || typeof id === 'number' ? id : null
 }
+
+/** Cancellation survives a failed send while the bridge waits for a replacement session. */
+export class ForwardedMcpRequests {
+  private readonly active = new Map<string | number, JSONRPCMessage>()
+  private readonly cancelled = new WeakSet<JSONRPCMessage>()
+
+  run(message: JSONRPCMessage, send: () => Promise<void>): Promise<void> {
+    const cancelledId = cancelledRequestId(message)
+    const request = cancelledId === null ? undefined : this.active.get(cancelledId)
+    if (request) {
+      this.cancelled.add(request)
+    }
+    if (!isRequest(message)) {
+      return send()
+    }
+    this.active.set(message.id, message)
+    return send().finally(() => {
+      if (this.active.get(message.id) === message) {
+        this.active.delete(message.id)
+      }
+      this.cancelled.delete(message)
+    })
+  }
+
+  wasCancelled(message: JSONRPCMessage): boolean {
+    return this.cancelled.has(message)
+  }
+}
+
+export function sendBridgeError(
+  transport: Pick<UpstreamTransport, 'send'>,
+  id: string | number,
+  error: unknown
+): void {
+  const message = error instanceof Error ? error.message : String(error)
+  void transport.send({ jsonrpc: '2.0', id, error: { code: -32000, message } }).catch(() => {})
+}
+
+export function failBridgeMessage(
+  transport: Pick<UpstreamTransport, 'send'>,
+  message: JSONRPCMessage,
+  error: unknown
+): void {
+  if (isRequest(message)) {
+    sendBridgeError(transport, message.id, error)
+  }
+}
