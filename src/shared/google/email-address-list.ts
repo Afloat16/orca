@@ -97,6 +97,29 @@ export function splitAddresses(header: string | undefined): string[] {
   return entries.map((entry) => entry.trim()).filter((entry) => !scan(entry).blank)
 }
 
+function withoutAddressPrefix(raw: string): string {
+  let quoted = false
+  let literal = false
+  let start = 0
+  for (let index = 0; index < raw.length; index++) {
+    const char = raw[index]
+    if ((quoted || literal) && char === '\\') {
+      index += 1
+    } else if (!literal && char === '"') {
+      quoted = !quoted
+    } else if (!quoted) {
+      if (char === '[') {
+        literal = true
+      } else if (char === ']') {
+        literal = false
+      } else if (!literal && char === ':') {
+        start = index + 1
+      }
+    }
+  }
+  return raw.slice(start)
+}
+
 /**
  * One mailbox's real address, lowercased: inside its last `<...>`, else the bare address. Never
  * from the display name, so `"boss@x.com" <eve@x.com>` is eve@x.com.
@@ -108,10 +131,7 @@ export function mailboxAddress(entry: string): string | null {
   }
   // A group (`team: a@x.com;`) prefixes its name; an obsolete route (`<@relay:a@x.com>`) its hops.
   const raw = lastAngle ?? outside.replace(/;\s*$/, '')
-  const address = raw
-    .slice(raw.lastIndexOf(':') + 1)
-    .trim()
-    .toLowerCase()
+  const address = withoutAddressPrefix(raw).trim().toLowerCase()
   return /^[^\s@]+@[^\s@"]+$/.test(address) ? address : null
 }
 
