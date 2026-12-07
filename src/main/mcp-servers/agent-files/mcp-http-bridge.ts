@@ -143,10 +143,6 @@ export class HttpBridge {
       reply.resolve(message)
       return
     }
-    if (answer && typeof id === 'string' && id.startsWith(RECONNECT_ID)) {
-      // A replayed handshake's answer after it timed out: the agent never sent that id.
-      return
-    }
     const pending = answer ? this.pending.get(id!) : undefined
     if (answer && !this.pending.delete(id!)) {
       // Already answered or failed on disconnect/replacement: never emit a duplicate reply.
