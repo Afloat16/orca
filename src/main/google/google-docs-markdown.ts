@@ -167,7 +167,12 @@ function inline(line: string, offset: number): { text: string; spans: Span[] } {
     const start = offset + text.length
     if (ticks !== undefined) {
       // Code spans keep backslashes literally; other inline text uses Markdown escapes.
-      text += line.slice(match.index + ticks.length, last - ticks.length)
+      const content = line.slice(match.index + ticks.length, last - ticks.length)
+      // CommonMark removes one padding space from each end, except for all-space spans.
+      text +=
+        content.startsWith(' ') && content.endsWith(' ') && /[^ ]/.test(content)
+          ? content.slice(1, -1)
+          : content
       spans.push({ start, end: offset + text.length, code: true })
       continue
     }
