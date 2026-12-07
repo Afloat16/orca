@@ -1,4 +1,4 @@
-import { parseTree } from 'jsonc-parser'
+import { parse, parseTree, type ParseError } from 'jsonc-parser'
 import { findActiveJsonNode, skipTrivia } from './json-property-removal'
 
 function lineIndent(text: string, offset: number): string {
@@ -8,7 +8,8 @@ function lineIndent(text: string, offset: number): string {
 /**
  * Adds each `[name, value]`, in order, as the last properties of the object at `path`, indented like
  * their siblings, from one parse. Only the new text goes in (no reformatting), so
- * `removeJsonProperties` takes back exactly these bytes. Null when there's no object at `path`.
+ * `removeJsonProperties` takes back exactly these bytes. A comments-only root gains an object
+ * after its notes. Null when any other `path` has no object.
  */
 export function insertJsonProperties(
   text: string,
@@ -17,13 +18,25 @@ export function insertJsonProperties(
 ): string | null {
   const tree = parseTree(text, [], { allowTrailingComma: true })
   const object = findActiveJsonNode(tree, path)
+  const eol = text.includes('\r\n') ? '\r\n' : '\n'
+  if (!tree && path.length === 0) {
+    const errors: ParseError[] = []
+    const body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+    const parsed: unknown = parse(body, errors, { allowEmptyContent: true })
+    if (parsed === undefined && errors.length === 0) {
+      if (properties.length === 0) {
+        return text
+      }
+      const root = JSON.stringify(Object.fromEntries(properties), null, 2).replace(/\n/g, eol)
+      return `${text}${text.endsWith('\n') || text === '' ? '' : eol}${root}${eol}`
+    }
+  }
   if (!object || object.type !== 'object') {
     return null
   }
   if (properties.length === 0) {
     return text
   }
-  const eol = text.includes('\r\n') ? '\r\n' : '\n'
   const outer = lineIndent(text, object.offset)
   const last = object.children?.at(-1)
   const indent = last ? lineIndent(text, last.offset) : `${outer}  `
