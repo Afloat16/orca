@@ -14,6 +14,7 @@ import {
   mcpAddCommandKind,
   parseMcpAddCommand
 } from './mcp/mcp-add-command-paste'
+import { mcpPasteLines } from './mcp/mcp-paste-lines'
 
 /** Throws in the reader's words (English for main and the CLI) when the paste is no server. */
 export function parseBotToolPaste(
@@ -189,10 +190,7 @@ export function parseMcpServersPaste(
     }
     servers = read.map((entry) => entry.server)
   } else {
-    servers = text
-      // A shell line continuation joins the lines exactly where it sits.
-      .replace(/\\\r?\n/g, '')
-      .split(/\r?\n/)
+    servers = mcpPasteLines(text, platform)
       .map((line) => line.trim().replace(/^\$\s+/, ''))
       .filter((line) => line !== '' && !line.startsWith('#'))
       .map((line) => pastedLineServer(line, platform, t))
