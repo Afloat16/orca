@@ -3,6 +3,7 @@
 // words; the CLI shows it fenced as content.
 import { z } from 'zod'
 import { lazyZodSchema } from '../../shared/schema/lazy-zod-schema'
+import { mapWithConcurrencyUntilFailure } from '../../shared/concurrency/map-with-concurrency'
 import type {
   GmailAttachment,
   GmailMessageView,
@@ -40,17 +41,13 @@ const AttachmentSchema = lazyZodSchema(() =>
   z.object({ data: z.string(), size: z.number().optional() })
 )
 
-/** `work` over `items`, at most `limit` at a time, in order. */
+/** Keep up to `limit` calls active, with results in input order and no new work after failure. */
 export async function inBatches<T, R>(
   items: readonly T[],
   limit: number,
   work: (item: T) => Promise<R>
 ): Promise<R[]> {
-  const results: R[] = []
-  for (let start = 0; start < items.length; start += limit) {
-    results.push(...(await Promise.all(items.slice(start, start + limit).map(work))))
-  }
-  return results
+  return mapWithConcurrencyUntilFailure(items, limit, work)
 }
 
 export async function searchGmail(
