@@ -119,10 +119,25 @@ export function agentSessionPeer(
     ...(child.instructions ? { instructions: child.instructions } : {})
   }))
   if (child.capabilities.logging) {
-    peer.setRequestHandler(SetLevelRequestSchema, async ({ params }) => {
-      threshold = params.level
-      await onSetLevel?.(params.level)
-      return {}
+    let changing: Promise<unknown> = Promise.resolve()
+    peer.setRequestHandler(SetLevelRequestSchema, ({ params }) => {
+      // The child reads this session's requested level while syncing its shared threshold. Keep
+      // changes in order so a refusal restores the last accepted level, never another pending one.
+      const changed = changing
+        .catch(() => {})
+        .then(async () => {
+          const previous = threshold
+          threshold = params.level
+          try {
+            await onSetLevel?.(params.level)
+            return {}
+          } catch (error) {
+            threshold = previous
+            throw error
+          }
+        })
+      changing = changed
+      return changed
     })
   }
   return {
