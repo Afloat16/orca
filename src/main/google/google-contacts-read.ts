@@ -8,15 +8,16 @@ import { GoogleToolError, parseGoogleJson, type GoogleApi } from './google-api-c
 const PEOPLE = 'https://people.googleapis.com/v1'
 const PER_SOURCE = 10
 
-const PersonSchema = lazyZodSchema(() =>
-  z.object({
-    names: z.array(z.object({ displayName: z.string().optional() })).default([]),
-    emailAddresses: z.array(z.object({ value: z.string().optional() })).default([]),
+const PersonSchema = lazyZodSchema(() => {
+  const metadata = z.object({ primary: z.boolean().optional() }).optional()
+  return z.object({
+    names: z.array(z.object({ displayName: z.string().optional(), metadata })).default([]),
+    emailAddresses: z.array(z.object({ value: z.string().optional(), metadata })).default([]),
     organizations: z
-      .array(z.object({ title: z.string().optional(), name: z.string().optional() }))
+      .array(z.object({ title: z.string().optional(), name: z.string().optional(), metadata }))
       .default([])
   })
-)
+})
 type Person = z.infer<typeof PersonSchema>
 const SearchSchema = lazyZodSchema(() =>
   z.object({
@@ -82,6 +83,14 @@ type Searched =
   | { source: ContactSource; people: Person[] }
   | { source: ContactSource; reason: string }
 
+function primaryFirst<T extends { metadata?: { primary?: boolean } }>(fields: T[]): T[] {
+  // People fields have no guaranteed order; preserve the fallback order when no primary is given.
+  const primary = fields.findIndex((field) => field.metadata?.primary)
+  return primary > 0
+    ? [fields[primary]!, ...fields.slice(0, primary), ...fields.slice(primary + 1)]
+    : fields
+}
+
 export async function findContacts(api: GoogleApi, query: string): Promise<ContactsFindView> {
   const wanted = query.trim()
   if (!wanted) {
@@ -101,17 +110,17 @@ export async function findContacts(api: GoogleApi, query: string): Promise<Conta
   const people: ContactsFindView['people'] = []
   for (const result of settled) {
     for (const person of 'people' in result ? result.people : []) {
-      const emails = person.emailAddresses
+      const emails = primaryFirst(person.emailAddresses)
         .flatMap((entry) => (entry.value ? [entry.value.toLowerCase()] : []))
         .filter((email) => !seen.has(email))
       if (emails.length === 0) {
         continue
       }
       emails.forEach((email) => seen.add(email))
-      const organization = person.organizations[0]
+      const organization = primaryFirst(person.organizations)[0]
       const title = [organization?.title, organization?.name].filter(Boolean).join(', ')
       people.push({
-        name: person.names[0]?.displayName ?? emails[0] ?? '',
+        name: primaryFirst(person.names)[0]?.displayName ?? emails[0] ?? '',
         emails,
         source: result.source,
         ...(title ? { title } : {})
