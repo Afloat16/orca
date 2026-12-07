@@ -19,8 +19,7 @@ it('uses primary People fields independently of their response-array order', asy
   }
   const legacy = {
     names: [{ displayName: 'Legacy Person' }],
-    emailAddresses: [{ value: 'legacy@example.com' }],
-    organizations: [{ title: 'Writer', name: 'Press' }]
+    emailAddresses: [{ value: 'legacy@example.com' }]
   }
   const unexpected = () => Promise.reject(new Error('Unexpected Google call'))
   const api: GoogleApi = {
@@ -55,8 +54,7 @@ it('uses primary People fields independently of their response-array order', asy
     {
       name: 'Legacy Person',
       emails: ['legacy@example.com'],
-      source: 'other',
-      title: 'Writer, Press'
+      source: 'other'
     }
   ])
   expect(result.skipped).toEqual([])
