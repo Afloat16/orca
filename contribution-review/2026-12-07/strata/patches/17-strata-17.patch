@@ -1,0 +1,74 @@
+From ceaa9762ec853e069974f9805c790042db1788db Mon Sep 17 00:00:00 2001
+From: Afloat16 <132809511+Afloat16@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 22:42:57 -0800
+Subject: [PATCH] [GUI] Open each gateway stream once per reconnected socket
+
+---
+ app/host/server/agent/gateway-client.mjs  |  6 ++--
+ app/host/tests/gateway-reconnect.test.mjs | 36 +++++++++++++++++++++++
+ 2 files changed, 40 insertions(+), 2 deletions(-)
+ create mode 100644 app/host/tests/gateway-reconnect.test.mjs
+
+diff --git a/app/host/server/agent/gateway-client.mjs b/app/host/server/agent/gateway-client.mjs
+index e5b7497..f508f64 100644
+--- a/app/host/server/agent/gateway-client.mjs
++++ b/app/host/server/agent/gateway-client.mjs
+@@ -146,9 +146,11 @@ export class GatewayClient {
+   }
+ 
+   #sendOpen(entry) {
+-    if (entry.closed || this.#ws?.readyState !== 1) return;
++    const ws = this.#ws;
++    if (entry.closed || ws?.readyState !== 1 || entry.openedOn === ws) return;
++    ws.send(JSON.stringify({ type: 'open', streamId: entry.streamId, endpoint: entry.endpoint, payload: { args: entry.args } }));
+     entry.opened = true;
+-    this.#ws.send(JSON.stringify({ type: 'open', streamId: entry.streamId, endpoint: entry.endpoint, payload: { args: entry.args } }));
++    entry.openedOn = ws; // A new stream and the reconnect sweep may both reach this socket.
+   }
+ 
+   #onMessage(text) {
+diff --git a/app/host/tests/gateway-reconnect.test.mjs b/app/host/tests/gateway-reconnect.test.mjs
+new file mode 100644
+index 0000000..baad53a
+--- /dev/null
++++ b/app/host/tests/gateway-reconnect.test.mjs
+@@ -0,0 +1,36 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { setTimeout as pause } from 'node:timers/promises';
++import { GatewayClient } from '../server/agent/gateway-client.mjs';
++
++test('a stream created during reconnect is opened once on each socket', async t => {
++  const sockets = [];
++  class Socket {
++    readyState = 0;
++    sent = [];
++    constructor() { sockets.push(this); }
++    send(text) { this.sent.push(JSON.parse(text)); }
++    open() { this.readyState = 1; this.onopen?.(); }
++    close() { this.readyState = 3; this.onclose?.(); }
++  }
++  t.mock.method(globalThis, 'WebSocket', function () { return new Socket(); });
++  const gateway = new GatewayClient({ baseUrl: 'http://127.0.0.1:9', token: 'fixture' });
++  t.after(() => gateway.close());
++  const first = gateway.openStream('session/follow', { request: { sessionId: 'first' } }, {});
++  sockets[0].open();
++  await pause(0);
++  assert.equal(sockets[0].sent.filter(m => m.type === 'open').length, 1);
++
++  sockets[0].close();
++  const second = gateway.openStream('session/follow', { request: { sessionId: 'second' } }, {});
++  sockets[1].open();
++  await pause(550); // The pending reconnect also attempts to open every registered stream.
++  assert.deepEqual(sockets[1].sent.filter(m => m.type === 'open').map(m => m.streamId).sort(), [first.streamId, second.streamId].sort());
++
++  second.close();
++  sockets[1].close();
++  await pause(550);
++  sockets[2].open();
++  await pause(0);
++  assert.deepEqual(sockets[2].sent.filter(m => m.type === 'open').map(m => m.streamId), [first.streamId], 'a later reconnect restores the live stream but never its closed sibling');
++});
+-- 
+2.56.1
+

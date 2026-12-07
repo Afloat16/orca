@@ -1,0 +1,91 @@
+From 958125652669ac94f179e71c3fd619a64ab99121 Mon Sep 17 00:00:00 2001
+From: Afloat16 <132809511+Afloat16@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 22:36:54 -0800
+Subject: [PATCH] [GUI] Serialize sharing startup and shutdown transitions
+
+---
+ app/host/server/local-share.mjs         |  9 ++++-
+ app/host/tests/share-lifecycle.test.mjs | 53 +++++++++++++++++++++++++
+ 2 files changed, 61 insertions(+), 1 deletion(-)
+ create mode 100644 app/host/tests/share-lifecycle.test.mjs
+
+diff --git a/app/host/server/local-share.mjs b/app/host/server/local-share.mjs
+index c41e6da..d477ca5 100644
+--- a/app/host/server/local-share.mjs
++++ b/app/host/server/local-share.mjs
+@@ -45,5 +45,12 @@ export function createLocalShare({ handle, hasKey, changed = () => {}, host = '0
+     const current=listener; listener=null; active=false;
+     current.closeAllConnections(); await new Promise(resolve=>current.close(resolve)); changed(); return state();
+   }
+-  return { state, start, stop };
++  // A stop must wait for listen to finish; closing a still-starting server can orphan its socket.
++  let transition = Promise.resolve();
++  const enqueue = action => {
++    const pending = transition.then(action);
++    transition = pending.catch(() => {}); // A failed bind must not poison later starts or stops.
++    return pending;
++  };
++  return { state, start: () => enqueue(start), stop: () => enqueue(stop) };
+ }
+diff --git a/app/host/tests/share-lifecycle.test.mjs b/app/host/tests/share-lifecycle.test.mjs
+new file mode 100644
+index 0000000..8de2a73
+--- /dev/null
++++ b/app/host/tests/share-lifecycle.test.mjs
+@@ -0,0 +1,53 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { spawnSync } from 'node:child_process';
++import { createServer } from 'node:net';
++import { createLocalShare } from '../server/local-share.mjs';
++
++test('overlapping sharing transitions finish and release their real listener', () => {
++  const moduleUrl = new URL('../server/local-share.mjs', import.meta.url).href;
++  // A subprocess bounds the regression: the old start/stop race strands a listening server.
++  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
++    import assert from 'node:assert/strict';
++    import { createServer } from 'node:net';
++    import { createLocalShare } from ${JSON.stringify(moduleUrl)};
++    const watchdog = setTimeout(() => { console.error('sharing transitions did not settle'); process.exit(1); }, 3000);
++    const probe = createServer();
++    await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
++    const port = probe.address().port;
++    await new Promise(resolve => probe.close(resolve));
++    const share = createLocalShare({ host: '127.0.0.1', port, hasKey: () => true, handle: (_, res) => res.end('model list') });
++    for (const actions of [['start', 'stop'], ['start', 'stop', 'start'], ['start', 'start', 'stop', 'stop']]) {
++      await Promise.all(actions.map(action => share[action]()));
++      assert.equal(share.state().active, actions.at(-1) === 'start');
++      if (share.state().active) {
++        assert.equal(await (await fetch(share.state().url + '/models')).text(), 'model list');
++        await share.stop();
++      }
++      // The same port can be reused after stop, even if start was still pending when stop arrived.
++      await new Promise((resolve, reject) => { probe.once('error', reject); probe.listen(port, '127.0.0.1', resolve); });
++      await new Promise(resolve => probe.close(resolve));
++    }
++    clearTimeout(watchdog);
++    console.log('transitions settled and port released');
++  `], { encoding: 'utf8', timeout: 6000 });
++  assert.equal(child.error, undefined, child.stderr);
++  assert.equal(child.status, 0, child.stderr);
++  assert.match(child.stdout, /transitions settled and port released/);
++});
++
++test('a refused sharing start does not block later transitions', async () => {
++  const blocker = createServer();
++  await new Promise(resolve => blocker.listen(0, '127.0.0.1', resolve));
++  const share = createLocalShare({ host: '127.0.0.1', port: blocker.address().port, hasKey: () => true, handle: (_, res) => res.end('ok') });
++  try {
++    await assert.rejects(share.start(), /already in use/);
++    await share.stop();
++    await new Promise(resolve => blocker.close(resolve));
++    const started = await share.start();
++    assert.equal(await (await fetch(started.url + '/models')).text(), 'ok');
++  } finally {
++    await share.stop();
++    if (blocker.listening) await new Promise(resolve => blocker.close(resolve));
++  }
++});
+-- 
+2.56.1
+

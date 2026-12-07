@@ -1,0 +1,110 @@
+From 01b8238136c6eadd44e374f7237600df7e3d9a7d Mon Sep 17 00:00:00 2001
+From: Afloat16 <132809511+Afloat16@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 22:35:08 -0800
+Subject: [PATCH] [GUI] Refresh skill assets after file and directory layout
+ changes
+
+---
+ app/host/server/skill-files.mjs            | 21 +++++++----
+ app/host/tests/skill-extra-layout.test.mjs | 44 ++++++++++++++++++++++
+ 2 files changed, 58 insertions(+), 7 deletions(-)
+ create mode 100644 app/host/tests/skill-extra-layout.test.mjs
+
+diff --git a/app/host/server/skill-files.mjs b/app/host/server/skill-files.mjs
+index 75d22a1..37260df 100644
+--- a/app/host/server/skill-files.mjs
++++ b/app/host/server/skill-files.mjs
+@@ -6,7 +6,7 @@
+  * list (bundled, written, added, edited, switched on or off) into one folder the Harness is told to scan (`materializeSkills`), every time
+  * anything changes. The Harness watches that folder, so a skill saved in the app is there for the next message without a restart.
+  */
+-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
++import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+ import { basename, dirname, join } from 'node:path';
+ 
+ /** The note a skill's agent folder keeps of the files it copied from the skill's own folder, so a file taken out there is taken out here too (#6245). */
+@@ -41,18 +41,25 @@ export function copySkillExtras(from, to, limits = SKILL_EXTRAS_LIMITS) {
+     }
+   };
+   walk(from, '', 0);
++  let before = [];
++  try { before = JSON.parse(readFileSync(join(to, COPIED), 'utf8')); } catch { /* the first copy */ }
++  const now = new Set(found);
++  // Remove obsolete owned files first: a refreshed skill can turn a file into a folder or back.
++  for (const relative of Array.isArray(before) ? before : []) {
++    if (typeof relative !== 'string' || now.has(relative) || relative.includes('..')) continue;
++    const parts = relative.split('/');
++    rmSync(join(to, ...parts), { force: true });
++    // Only empty parents are pruned; a person's untracked files always keep their folder.
++    for (let depth = parts.length - 1; depth > 0; depth--) {
++      try { rmdirSync(join(to, ...parts.slice(0, depth))); } catch { break; }
++    }
++  }
+   for (const relative of found) {
+     const source = join(from, ...relative.split('/')), target = join(to, ...relative.split('/'));
+     let current = false;
+     try { const a = statSync(source), b = statSync(target); current = a.size === b.size && b.mtimeMs >= a.mtimeMs; } catch { /* not there yet */ }
+     if (!current) { mkdirSync(dirname(target), { recursive: true }); copyFileSync(source, target); }
+   }
+-  let before = [];
+-  try { before = JSON.parse(readFileSync(join(to, COPIED), 'utf8')); } catch { /* the first copy */ }
+-  const now = new Set(found);
+-  for (const relative of Array.isArray(before) ? before : []) {
+-    if (typeof relative === 'string' && !now.has(relative) && !relative.includes('..')) rmSync(join(to, ...relative.split('/')), { force: true });
+-  }
+   const note = JSON.stringify(found);
+   let same = false; try { same = readFileSync(join(to, COPIED), 'utf8') === note; } catch { /* not there yet */ }
+   if (!same) writeFileSync(join(to, COPIED), note);
+diff --git a/app/host/tests/skill-extra-layout.test.mjs b/app/host/tests/skill-extra-layout.test.mjs
+new file mode 100644
+index 0000000..a979d29
+--- /dev/null
++++ b/app/host/tests/skill-extra-layout.test.mjs
+@@ -0,0 +1,44 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { dirname, join } from 'node:path';
++import { copySkillExtras } from '../server/skill-files.mjs';
++
++const put = (path, content) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, content); };
++for (const direction of ['file-to-directory', 'directory-to-file']) {
++  test(`skill companion files refresh after a ${direction} change`, () => {
++    const dir = mkdtempSync(join(tmpdir(), 'strata-skill-layout-'));
++    try {
++      const source = join(dir, 'source'), live = join(dir, 'live');
++      const before = direction === 'file-to-directory' ? 'scripts/tool' : 'scripts/tool/run.py';
++      const after = direction === 'file-to-directory' ? 'scripts/tool/run.py' : 'scripts/tool';
++      put(join(source, before), 'old helper');
++      copySkillExtras(source, live);
++      put(join(live, 'scripts', 'personal.txt'), 'keep this');
++      rmSync(join(source, 'scripts', 'tool'), { recursive: true });
++      put(join(source, after), 'new helper');
++      assert.deepEqual(copySkillExtras(source, live), [after]);
++      assert.equal(readFileSync(join(live, after), 'utf8'), 'new helper');
++      assert.equal(readFileSync(join(live, 'scripts', 'personal.txt'), 'utf8'), 'keep this');
++      assert.deepEqual(JSON.parse(readFileSync(join(live, '.strata-copied.json'), 'utf8')), [after]);
++      copySkillExtras(source, live);
++      assert.equal(readFileSync(join(live, after), 'utf8'), 'new helper');
++    } finally { rmSync(dir, { recursive: true, force: true }); }
++  });
++}
++
++test('a directory replacement never removes untracked companion files', () => {
++  const dir = mkdtempSync(join(tmpdir(), 'strata-skill-layout-'));
++  try {
++    const source = join(dir, 'source'), live = join(dir, 'live');
++    put(join(source, 'assets', 'template.txt'), 'old template');
++    copySkillExtras(source, live);
++    put(join(live, 'assets', 'personal.txt'), 'keep this');
++    rmSync(join(source, 'assets'), { recursive: true });
++    put(join(source, 'assets'), 'new template');
++    assert.throws(() => copySkillExtras(source, live));
++    assert.equal(readFileSync(join(live, 'assets', 'personal.txt'), 'utf8'), 'keep this');
++    assert.equal(existsSync(join(source, 'assets')), true);
++  } finally { rmSync(dir, { recursive: true, force: true }); }
++});
+-- 
+2.56.1
+

@@ -1,0 +1,86 @@
+From a4fbacfb38641e58f51f46aa4a7fdc2b8fb770d5 Mon Sep 17 00:00:00 2001
+From: Afloat16 <132809511+Afloat16@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 22:38:31 -0800
+Subject: [PATCH] [TUI] Check background download pins before accepting a
+ mirror
+
+---
+ terminal/strata_control/download_files.py     |  3 +-
+ .../tests/terminal/test_download_service.py   | 44 +++++++++++++++++++
+ 2 files changed, 46 insertions(+), 1 deletion(-)
+
+diff --git a/terminal/strata_control/download_files.py b/terminal/strata_control/download_files.py
+index 40ea53b..19204e2 100644
+--- a/terminal/strata_control/download_files.py
++++ b/terminal/strata_control/download_files.py
+@@ -70,10 +70,11 @@ def main(spec_path: str) -> int:
+             setup.event("error", message=f"No download source for {f['name']}.", kind="no_source")
+             return 2
+         setup.event("file", name=f["name"], state="downloading")
++        expect = (int(f["bytes"]), str(f["sha256"])) if f.get("bytes") and f.get("sha256") else None
+         last = None
+         for i, url in enumerate(urls):
+             try:
+-                setup.download(url, dest, f["name"])
++                setup.download(url, dest, f["name"], expect=expect)
+                 last = None
+                 break
+             except SystemExit as exc:                     # fail() ended this source: the next one gets its turn
+diff --git a/terminal/tests/terminal/test_download_service.py b/terminal/tests/terminal/test_download_service.py
+index 71fec86..c2cedbf 100644
+--- a/terminal/tests/terminal/test_download_service.py
++++ b/terminal/tests/terminal/test_download_service.py
+@@ -222,6 +222,50 @@ class Cli(Base):
+ class RealChild(Base):
+     """strata_control/download_files.py with setup.py's real downloader (a file:// source), run as the service runs it."""
+ 
++    def test_pinned_download_tries_the_next_mirror_after_wrong_size_or_hash(self):
++        import functools
++        import hashlib
++        import subprocess
++        from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
++        payload = b"checked model bytes " * 100
++        sources = self.root / "mirrors"
++        sources.mkdir()
++        (sources / "wrong-size").write_bytes(payload[:-1])
++        (sources / "wrong-hash").write_bytes(b"x" * len(payload))
++        (sources / "good").write_bytes(payload)
++        seen = []
++        class Handler(SimpleHTTPRequestHandler):
++            def log_message(self, *args):
++                pass
++            def do_GET(self):
++                seen.append(self.path)
++                super().do_GET()
++        server = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Handler, directory=str(sources)))
++        worker = threading.Thread(target=server.serve_forever, daemon=True)
++        worker.start()
++        self.addCleanup(worker.join, 2)
++        self.addCleanup(server.server_close)
++        self.addCleanup(server.shutdown)
++        urls = [f"http://127.0.0.1:{server.server_port}/{name}" for name in ("wrong-size", "wrong-hash", "good")]
++        spec = {"files": [{"name": "mine.gguf", "to": str(self.dest / "mine.gguf"), "bytes": len(payload),
++                           "sha256": hashlib.sha256(payload).hexdigest()}]}
++        spec_file = self.root / "spec.json"
++        spec_file.write_text(json.dumps(spec), encoding="utf-8")
++        runner = self.root / "runner.py"
++        runner.write_text(
++            "import sys\nsys.path.insert(0, sys.argv[1])\n"
++            "from strata_control import download_files\n"
++            f"download_files.urls_for = lambda setup, spec, f: {urls!r}\n"
++            "sys.exit(download_files.main(sys.argv[2]))\n", encoding="utf-8")
++        done = subprocess.run([sys.executable, "-I", "-B", str(runner), str(ROOT), str(spec_file)],
++                              capture_output=True, text=True, timeout=30,
++                              env=dict(os.environ, STRATA_HOME=str(self.root / "home")))
++        self.assertEqual(done.returncode, 0, done.stderr[-1000:])
++        self.assertNotIn("/wrong-size", seen)  # Reject a known wrong length before fetching its body.
++        self.assertEqual(seen, ["/wrong-hash", "/good"])
++        self.assertEqual((self.dest / "mine.gguf").read_bytes(), payload)
++        self.assertFalse((self.dest / "mine.gguf.bad").exists())
++
+     def test_the_real_downloader_writes_the_file_and_nothing_beside_it_and_says_so(self):
+         import hashlib
+         import subprocess
+-- 
+2.56.1
+

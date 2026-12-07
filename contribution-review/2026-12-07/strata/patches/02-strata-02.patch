@@ -1,0 +1,83 @@
+From 12c9c44b85575eb9d2e1b2e8b8fe5f6608a39706 Mon Sep 17 00:00:00 2001
+From: Afloat16 <132809511+Afloat16@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 22:25:39 -0800
+Subject: [PATCH] [Engine] Resolve local JSON Pointer schema references
+
+---
+ terminal/serve/structured.py      | 15 ++++++++++++---
+ terminal/serve/test_structured.py | 23 +++++++++++++++++++++++
+ 2 files changed, 35 insertions(+), 3 deletions(-)
+
+diff --git a/terminal/serve/structured.py b/terminal/serve/structured.py
+index 2ce31e4..704bf73 100644
+--- a/terminal/serve/structured.py
++++ b/terminal/serve/structured.py
+@@ -9,6 +9,7 @@ JSON object, and the server says so once.
+ """
+ import json
+ import threading
++from urllib.parse import unquote
+ 
+ 
+ class StructuredOutputError(RuntimeError):
+@@ -105,12 +106,20 @@ def _only_objects(node, root, refs=()):
+         return True
+     ref = node.get("$ref")
+     if isinstance(ref, str) and ref.startswith("#") and ref not in refs:
++        pointer = unquote(ref[1:])
++        if pointer and not pointer.startswith("/"):
++            return False                              # anchors are not JSON Pointers
+         target = root
+-        for part in ref[1:].split("/")[1:]:
++        for part in pointer.split("/")[1:]:
+             part = part.replace("~1", "/").replace("~0", "~")
+-            if not isinstance(target, dict) or part not in target:
++            if isinstance(target, dict) and part in target:
++                target = target[part]
++            elif (isinstance(target, list) and part.isascii() and part.isdigit()
++                  and (part == "0" or not part.startswith("0")) and len(part) <= len(str(len(target)))
++                  and int(part) < len(target)):
++                target = target[int(part)]
++            else:
+                 return False
+-            target = target[part]
+         return _only_objects(target, root, refs + (ref,))
+     for key in ("anyOf", "oneOf"):
+         branches = node.get(key)
+diff --git a/terminal/serve/test_structured.py b/terminal/serve/test_structured.py
+index 40f941f..43b3116 100644
+--- a/terminal/serve/test_structured.py
++++ b/terminal/serve/test_structured.py
+@@ -306,6 +306,29 @@ class Structured(unittest.TestCase):
+                 self.assertEqual(self.chat('{"claim_text":"The term is 12 months."}', response_format=fmt)[0], 200)
+                 self.assertEqual(self.chat("[1, 2]", response_format=fmt)[0], 502)
+ 
++    @unittest.skipUnless(HAVE_JSONSCHEMA, "jsonschema is not installed")
++    def test_root_local_refs_resolve_uri_escaped_names_and_array_entries(self):
++        obj = object_schema({"answer": {"type": "integer"}})
++        schemas = [
++            {"$ref": "#/$defs/result%20schema", "$defs": {"result schema": obj}},
++            {"$ref": "#/$defs/choices/anyOf/0", "$defs": {"choices": {"anyOf": [obj, {"type": "null"}]}}},
++            {"$ref": "#/$defs/a~1b~0c", "$defs": {"a/b~c": obj}},
++        ]
++        for schema in schemas:
++            fmt = {"type": "json_schema", "json_schema": {"name": "pointer", "schema": schema}}
++            with self.subTest(schema=schema):
++                code, reply = self.chat('{"answer":4}', response_format=fmt)
++                self.assertEqual(code, 200, reply)
++                self.assertEqual(json.loads(reply["choices"][0]["message"]["content"]), {"answer": 4})
++                self.assertEqual(self.chat('{"answer":"wrong type"}', response_format=fmt)[0], 502)
++        with mock.patch.object(self.svc, "load") as load:
++            for index in ("-1", "01", "1", "x"):
++                schema = {"$ref": "#/$defs/choices/anyOf/" + index,
++                          "$defs": {"choices": {"anyOf": [obj]}}}
++                fmt = {"type": "json_schema", "json_schema": {"name": "bad", "schema": schema}}
++                self.assertEqual(self.chat(response_format=fmt)[0], 400)
++            load.assert_not_called()
++
+     def test_schemas_that_allow_non_objects_are_still_rejected(self):
+         obj = {"type": "object"}
+         schemas = [
+-- 
+2.56.1
+

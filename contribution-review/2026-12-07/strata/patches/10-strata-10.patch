@@ -1,0 +1,112 @@
+From 8427288e2550114318018e7e4f1ffd4f94690751 Mon Sep 17 00:00:00 2001
+From: Afloat16 <132809511+Afloat16@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 22:48:30 -0800
+Subject: [PATCH] [TUI] Reach every loopback address directly from local
+ clients
+
+---
+ terminal/strata_cli/client.py            |  8 ++++++-
+ terminal/strata_control/loopback.py      |  4 +++-
+ terminal/tests/terminal/test_loopback.py | 30 +++++++++++++++++++++++-
+ 3 files changed, 39 insertions(+), 3 deletions(-)
+
+diff --git a/terminal/strata_cli/client.py b/terminal/strata_cli/client.py
+index 496bb56..a90d6fc 100644
+--- a/terminal/strata_cli/client.py
++++ b/terminal/strata_cli/client.py
+@@ -2,6 +2,7 @@
+ 
+ from __future__ import annotations
+ 
++import ipaddress
+ import json
+ import math
+ import re
+@@ -46,8 +47,13 @@ def this_computer(host: str) -> bool:
+     """Loopback, or one of this computer's own addresses: a server started with "One address only" (#5917, strata launch --listen) listens on
+     that address alone, so the monitor reaches it there, over plain HTTP like loopback and never through a proxy."""
+     host = (host or "").strip("[]").lower()
+-    if host in ("localhost", "127.0.0.1", "::1"):
++    if host == "localhost":
+         return True
++    try:
++        if ipaddress.ip_address(host).is_loopback:
++            return True
++    except ValueError:
++        pass
+     try:
+         from strata_cli.launch import access
+         return host in {a.lower() for a in access.local_addresses()}
+diff --git a/terminal/strata_control/loopback.py b/terminal/strata_control/loopback.py
+index 969c8db..2c6939c 100644
+--- a/terminal/strata_control/loopback.py
++++ b/terminal/strata_control/loopback.py
+@@ -7,6 +7,7 @@ Everything that talks to a local server uses `urlopen` below; any other address
+ 
+ from __future__ import annotations
+ 
++import ipaddress
+ import urllib.request
+ from urllib.parse import urlsplit
+ 
+@@ -16,7 +17,8 @@ _LOCAL = {"127.0.0.1", "localhost", "::1"}
+ 
+ def is_loopback(url: str) -> bool:
+     try:
+-        return (urlsplit(url).hostname or "").lower() in _LOCAL
++        host = (urlsplit(url).hostname or "").lower()
++        return host in _LOCAL or ipaddress.ip_address(host).is_loopback
+     except ValueError:
+         return False
+ 
+diff --git a/terminal/tests/terminal/test_loopback.py b/terminal/tests/terminal/test_loopback.py
+index 43f4d3f..17aa5ba 100644
+--- a/terminal/tests/terminal/test_loopback.py
++++ b/terminal/tests/terminal/test_loopback.py
+@@ -21,7 +21,7 @@ class Hello(http.server.BaseHTTPRequestHandler):
+ 
+ class LoopbackTests(unittest.TestCase):
+     def test_is_loopback(self):
+-        for u in ("http://127.0.0.1:1/x", "http://localhost:2/", "http://[::1]:3/"):
++        for u in ("http://127.0.0.1:1/x", "http://127.0.0.2:1/x", "http://127.4.3.2:1/x", "http://localhost:2/", "http://[::1]:3/"):
+             self.assertTrue(loopback.is_loopback(u), u)
+         for u in ("https://example.com/", "http://192.168.1.5:8080/", "not a url"):
+             self.assertFalse(loopback.is_loopback(u), u)
+@@ -37,6 +37,34 @@ class LoopbackTests(unittest.TestCase):
+         finally:
+             srv.shutdown()
+ 
++    def test_monitor_and_control_reach_another_loopback_address_without_the_proxy(self):
++        from strata_cli.client import Endpoint
++        class Telemetry(Hello):
++            def do_GET(self):
++                self.send_response(200)
++                self.send_header("Content-Type", "application/json")
++                self.end_headers()
++                self.wfile.write(b'{"status":"ok"}')
++        try:
++            srv = http.server.HTTPServer(("127.0.0.2", 0), Telemetry)
++        except OSError as error:
++            self.skipTest(f"this environment cannot bind another loopback address: {error}")
++        worker = threading.Thread(target=srv.serve_forever, daemon=True)
++        worker.start()
++        try:
++            root = f"http://127.0.0.2:{srv.server_port}"
++            env = {"HTTP_PROXY": "http://127.0.0.1:9", "http_proxy": "http://127.0.0.1:9", "NO_PROXY": "", "no_proxy": ""}
++            with mock.patch.dict(os.environ, env):
++                with self.subTest(client="monitor"):
++                    self.assertEqual(Endpoint(root).get("/health"), {"status": "ok"})
++                with self.subTest(client="control"):
++                    with loopback.urlopen(root + "/health", timeout=2) as response:
++                        self.assertEqual(response.read(), b'{"status":"ok"}')
++        finally:
++            srv.shutdown()
++            srv.server_close()
++            worker.join(timeout=2)
++
+     def test_other_addresses_still_use_urllib(self):
+         with mock.patch("urllib.request.urlopen", return_value="remote") as m:
+             self.assertEqual(loopback.urlopen("https://example.com/", timeout=3), "remote")
+-- 
+2.56.1
+

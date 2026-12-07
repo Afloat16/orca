@@ -1,0 +1,65 @@
+From 1e56bdb7cc9f58230a3cc8f29be5e31c7736a79a Mon Sep 17 00:00:00 2001
+From: Afloat16 <132809511+Afloat16@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 22:37:13 -0800
+Subject: [PATCH] [TUI] Honor discard when cancelling failed downloads
+
+---
+ terminal/strata_control/download_service.py   |  2 +-
+ .../tests/terminal/test_download_service.py   | 28 +++++++++++++++++++
+ 2 files changed, 29 insertions(+), 1 deletion(-)
+
+diff --git a/terminal/strata_control/download_service.py b/terminal/strata_control/download_service.py
+index c2496a1..415fc17 100644
+--- a/terminal/strata_control/download_service.py
++++ b/terminal/strata_control/download_service.py
+@@ -287,7 +287,7 @@ def resume(item_id: str, owner_pid: int | None = None) -> dict:
+ def cancel(item_id: str, discard: bool = False) -> dict:
+     """Stop a download. The finished pieces stay (a resume continues) unless `discard`: then the half-downloaded `.part` files of this item go too (never a whole file)."""
+     def go(item):
+-        if item["state"] in ("queued", "paused"):
++        if item["state"] in ("queued", "paused", "failed"):
+             item["state"] = "cancelled"
+         elif item["state"] in ("running", "verifying"):
+             item["want"] = "cancel"
+diff --git a/terminal/tests/terminal/test_download_service.py b/terminal/tests/terminal/test_download_service.py
+index 71fec86..c79cd5a 100644
+--- a/terminal/tests/terminal/test_download_service.py
++++ b/terminal/tests/terminal/test_download_service.py
+@@ -206,6 +206,34 @@ class FromScan(Base):
+ 
+ 
+ class Cli(Base):
++    def test_cancel_can_discard_failed_download_pieces_without_removing_whole_files(self):
++        import io
++        from contextlib import redirect_stdout
++        from strata_cli import cli
++        files = self.files(1000, 2000)
++        part = Path(files[0]["to"] + ".part")
++        chunks = Path(files[0]["to"] + ".part.chunks")
++        whole = Path(files[1]["to"])
++        part.write_bytes(b"partial")
++        chunks.write_text("resume metadata", encoding="utf-8")
++        whole.write_bytes(b"finished model")
++        item = svc.add("failed download", files, start=False)
++        def fail(item):
++            item["state"] = "failed"
++            item["files"][1]["state"] = "done"
++        svc._mutate(item["id"], fail)
++        with redirect_stdout(io.StringIO()):
++            self.assertEqual(cli.main(["downloads", "cancel", item["id"]]), 0)
++        self.assertTrue(part.is_file())
++        self.assertTrue(chunks.is_file())
++        buf = io.StringIO()
++        with redirect_stdout(buf):
++            self.assertEqual(cli.main(["downloads", "cancel", item["id"], "--discard", "--output", "json"]), 0)
++        self.assertEqual(json.loads(buf.getvalue())["item"]["state"], "cancelled")
++        self.assertFalse(part.exists())
++        self.assertFalse(chunks.exists())
++        self.assertEqual(whole.read_bytes(), b"finished model")
++
+     def test_list_json(self):
+         import io
+         from contextlib import redirect_stdout
+-- 
+2.56.1
+

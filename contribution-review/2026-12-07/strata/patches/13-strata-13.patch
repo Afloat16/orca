@@ -1,0 +1,63 @@
+From 78974a3b5fa60645efd18550c7a82b882fb755e6 Mon Sep 17 00:00:00 2001
+From: Afloat16 <132809511+Afloat16@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 22:34:55 -0800
+Subject: [PATCH] [GUI] Retain recently removed skills when pruning archives
+
+---
+ app/host/server/skill-files.mjs               |  6 +++--
+ .../tests/skill-archive-retention.test.mjs    | 25 +++++++++++++++++++
+ 2 files changed, 29 insertions(+), 2 deletions(-)
+ create mode 100644 app/host/tests/skill-archive-retention.test.mjs
+
+diff --git a/app/host/server/skill-files.mjs b/app/host/server/skill-files.mjs
+index 75d22a1..77560ba 100644
+--- a/app/host/server/skill-files.mjs
++++ b/app/host/server/skill-files.mjs
+@@ -214,9 +214,11 @@ export function archiveSkillFolder(sourceDir, removedRoot, { maxCount = KEEP_REM
+         const full = join(removedRoot, e.name);
+         let mtimeMs = 0;
+         try { mtimeMs = statSync(full).mtimeMs; } catch { /* ignore */ }
+-        return { name: e.name, full, mtimeMs };
++        // Renaming preserves the source folder's mtime; the name records when it was removed.
++        const removedAt = e.name.match(/-(\d{14})-[a-z0-9]+$/)?.[1] ?? new Date(mtimeMs).toISOString().replace(/[-:.TZ]/g, '').slice(0, 14);
++        return { name: e.name, full, removedAt };
+       })
+-      .sort((a, b) => a.name.localeCompare(b.name) || a.mtimeMs - b.mtimeMs);
++      .sort((a, b) => a.removedAt.localeCompare(b.removedAt) || Number(a.full === to) - Number(b.full === to) || a.name.localeCompare(b.name));
+     while (entries.length > maxCount) {
+       const gone = entries.shift();
+       rmSync(gone.full, { recursive: true, force: true });
+diff --git a/app/host/tests/skill-archive-retention.test.mjs b/app/host/tests/skill-archive-retention.test.mjs
+new file mode 100644
+index 0000000..3558d74
+--- /dev/null
++++ b/app/host/tests/skill-archive-retention.test.mjs
+@@ -0,0 +1,25 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { archiveSkillFolder } from '../server/skill-files.mjs';
++
++for (const [kind, limits] of [['count', { maxCount: 1 }], ['bytes', { maxBytes: 12 }]]) {
++  test('skill archive ' + kind + ' limit retains the most recently removed skill', () => {
++    const dir = mkdtempSync(join(tmpdir(), 'strata-skill-retention-'));
++    try {
++      const removed = join(dir, 'skills-removed'), old = join(removed, 'zulu-20200101000000-abcd'), source = join(dir, 'alpha');
++      mkdirSync(old, { recursive: true }); mkdirSync(source);
++      writeFileSync(join(old, 'SKILL.md'), 'old content');
++      writeFileSync(join(source, 'SKILL.md'), 'new content');
++      // A restore can alter backup mtime; renaming a source keeps its old directory mtime.
++      utimesSync(old, new Date('2099-01-01'), new Date('2099-01-01'));
++      utimesSync(source, new Date('2010-01-01'), new Date('2010-01-01'));
++      const archived = archiveSkillFolder(source, removed, limits);
++      assert.equal(existsSync(source), false);
++      assert.equal(existsSync(old), false, 'the earlier removal should be pruned first');
++      assert.equal(readFileSync(join(archived, 'SKILL.md'), 'utf8'), 'new content');
++    } finally { rmSync(dir, { recursive: true, force: true }); }
++  });
++}
+-- 
+2.56.1
+

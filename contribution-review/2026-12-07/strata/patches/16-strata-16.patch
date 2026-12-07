@@ -1,0 +1,138 @@
+From 82a219e31dc587935983fad36abd6001b3d24566 Mon Sep 17 00:00:00 2001
+From: Afloat16 <132809511+Afloat16@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 22:39:42 -0800
+Subject: [PATCH] [GUI] Preserve saved settings when a state write fails
+
+---
+ app/host/server/store.mjs            | 18 +++++--
+ app/host/tests/store-atomic.test.mjs | 70 ++++++++++++++++++++++++++++
+ 2 files changed, 85 insertions(+), 3 deletions(-)
+ create mode 100644 app/host/tests/store-atomic.test.mjs
+
+diff --git a/app/host/server/store.mjs b/app/host/server/store.mjs
+index 2bcb31c..7b07b03 100644
+--- a/app/host/server/store.mjs
++++ b/app/host/server/store.mjs
+@@ -1,10 +1,11 @@
+ import './sandbox-start.mjs';    // before the state folder is chosen below
+ import { migrateSetup } from './setup.mjs';
+ /** Tiny persisted state for the host: one JSON file under STRATA_HOME. */
+-import { accessSync, constants, mkdirSync, readFileSync, writeFileSync, existsSync, realpathSync, readdirSync, statSync, statfsSync, symlinkSync } from 'node:fs';
++import { accessSync, constants, mkdirSync, readFileSync, writeFileSync, existsSync, realpathSync, readdirSync, statSync, statfsSync, symlinkSync, renameSync, rmSync } from 'node:fs';
+ import { alignModels, isDriveRoot, libraryFolderFromPick, makeFolder } from './model-folder.mjs';
+ import { dirname, isAbsolute, join, parse, relative, resolve } from 'node:path';
+ import { homedir } from 'node:os';
++import { randomUUID } from 'node:crypto';
+ import { defaultModelDirectory } from './model-directory-default.mjs';
+ 
+ /**
+@@ -137,7 +138,7 @@ export function changeModelsDirectory(directory) {
+   const installedByDirectory = { ...state.installedByDirectory, [MODELS_DIR]: state.installed ?? {} };
+   const updated = { ...state, modelsDir: next, installedByDirectory, installed: installedByDirectory[next] ?? {}, current: null, loaded: null };
+   // Commit the preference before exposing it; a persistence error leaves the old library active.
+-  writeFileSync(STATE_FILE, JSON.stringify(updated, null, 2));
++  writeState(updated);
+   state = updated; MODELS_DIR = next;
+   return true;
+ }
+@@ -146,9 +147,20 @@ export function get() {
+   return state;
+ }
+ 
++function writeState(next) {
++  const temporary = `${STATE_FILE}.${randomUUID()}.tmp`;
++  try {
++    // A partial write must never replace the last readable settings file.
++    writeFileSync(temporary, JSON.stringify(next, null, 2), { mode: 0o600 });
++    renameSync(temporary, STATE_FILE);
++  } finally {
++    try { rmSync(temporary, { force: true }); } catch { /* only this write's temporary file */ }
++  }
++}
++
+ export function save() {
+   try {
+-    writeFileSync(STATE_FILE, JSON.stringify(state, null, 2));
++    writeState(state);
+   } catch (err) {
+     console.error('[strata] could not persist state:', err.message);
+   }
+diff --git a/app/host/tests/store-atomic.test.mjs b/app/host/tests/store-atomic.test.mjs
+new file mode 100644
+index 0000000..f1476b8
+--- /dev/null
++++ b/app/host/tests/store-atomic.test.mjs
+@@ -0,0 +1,70 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { spawnSync } from 'node:child_process';
++import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++
++for (const operation of ['update', 'switch']) {
++  for (const failure of ['write', 'rename']) {
++    test(`state survives a ${failure} failure during ${operation}`, t => {
++      const dir = realpathSync(mkdtempSync(join(tmpdir(), 'strata-state-atomic-')));
++      t.after(() => rmSync(dir, { recursive: true, force: true }));
++      const script = `
++        import assert from 'node:assert/strict';
++        import fs from 'node:fs';
++        import { syncBuiltinESMExports } from 'node:module';
++        import { join, basename, dirname } from 'node:path';
++        const store = await import(${JSON.stringify(new URL('../server/store.mjs', import.meta.url).href)});
++        const operation = ${JSON.stringify(operation)}, failure = ${JSON.stringify(failure)};
++        store.update({ current: 'saved-model', serving: { apiKey: 'test-key', pauseServing: true } });
++        const file = join(store.DATA_DIR, 'state.json');
++        const before = fs.readFileSync(file, 'utf8'), oldModels = store.MODELS_DIR;
++        const newModels = join(${JSON.stringify(dir)}, 'other-models');
++        fs.mkdirSync(newModels);
++        const originalWrite = fs.writeFileSync, originalRename = fs.renameSync;
++        let injected = false;
++        const isState = path => dirname(String(path)) === dirname(file) && basename(String(path)).startsWith('state.json');
++        fs.writeFileSync = (path, text, ...rest) => {
++          if (failure === 'write' && isState(path)) {
++            injected = true;
++            originalWrite(path, String(text).slice(0, 10), ...rest);
++            throw Object.assign(new Error('simulated full disk after a partial write'), { code: 'ENOSPC' });
++          }
++          return originalWrite(path, text, ...rest);
++        };
++        fs.renameSync = (from, to) => {
++          if (failure === 'rename' && to === file) {
++            injected = true;
++            throw Object.assign(new Error('simulated destination replacement failure'), { code: 'EACCES' });
++          }
++          return originalRename(from, to);
++        };
++        syncBuiltinESMExports();
++        try {
++          if (operation === 'update') store.update({ current: 'new-model' });
++          else assert.throws(() => store.changeModelsDirectory(newModels), /simulated/);
++        } finally {
++          fs.writeFileSync = originalWrite; fs.renameSync = originalRename; syncBuiltinESMExports();
++        }
++        assert.equal(injected, true);
++        assert.equal(fs.readFileSync(file, 'utf8'), before, 'the last saved state must stay byte-identical');
++        assert.deepEqual(fs.readdirSync(store.DATA_DIR).filter(name => name.startsWith('state.json')), ['state.json']);
++        if (operation === 'switch') {
++          assert.equal(store.MODELS_DIR, oldModels);
++          assert.equal(store.changeModelsDirectory(newModels), true);
++          assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).modelsDir, newModels);
++        } else {
++          store.save();
++          assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).current, 'new-model');
++        }
++      `;
++      const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
++        encoding: 'utf8', timeout: 10000,
++        env: { ...process.env, STRATA_HOME: join(dir, 'home'), STRATA_DOCUMENTS_DIR: join(dir, 'Documents'), STRATA_MODELS_DIR: '', STRATA_SETTINGS_FILE: join(dir, 'app-settings.json'), STRATA_COMPONENTS_DIR: join(dir, 'components'), LOCALAPPDATA: join(dir, 'Local'), APPDATA: join(dir, 'Roaming'), XDG_DATA_HOME: join(dir, 'xdg-data'), XDG_STATE_HOME: join(dir, 'xdg-state'), XDG_CONFIG_HOME: join(dir, 'xdg-config') },
++      });
++      assert.equal(result.error, undefined, result.stderr);
++      assert.equal(result.status, 0, result.stderr);
++    });
++  }
++}
+-- 
+2.56.1
+

@@ -1,0 +1,68 @@
+From 808b0e4dd68c9b88d53ef97f5988882458184676 Mon Sep 17 00:00:00 2001
+From: Afloat16 <132809511+Afloat16@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 22:34:01 -0800
+Subject: [PATCH] [TUI] Keep download queues moving after child startup
+ failures
+
+---
+ terminal/strata_control/download_service.py      | 16 +++++++++++++++-
+ terminal/tests/terminal/test_download_service.py | 16 ++++++++++++++++
+ 2 files changed, 31 insertions(+), 1 deletion(-)
+
+diff --git a/terminal/strata_control/download_service.py b/terminal/strata_control/download_service.py
+index c2496a1..3020514 100644
+--- a/terminal/strata_control/download_service.py
++++ b/terminal/strata_control/download_service.py
+@@ -439,7 +439,21 @@ def run_item(item_id: str, *, child: Callable[[dict, Path], list] | None = None,
+     kw = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log, env=env, close_fds=True)
+     if WIN:
+         kw["creationflags"] = 0x08000000
+-    proc = subprocess.Popen(cmd, **kw)
++    try:
++        proc = subprocess.Popen(cmd, **kw)
++    except OSError as exc:
++        log.close()
++        with contextlib.suppress(OSError):
++            spec_file.unlink()
++        with _locked():
++            data = _load()
++            cur = _find(data, item_id)
++            if cur is None:
++                return "gone"
++            cur.update(state="failed", phase=None, speed_bps=0, eta_s=None, want=None, ended=time.time(),
++                       error=f"The download could not start ({type(exc).__name__}: {exc}). Resume to try again.")
++            _save(data)
++        return "failed"
+     with _locked():
+         data = _load()
+         mine = _find(data, item_id)
+diff --git a/terminal/tests/terminal/test_download_service.py b/terminal/tests/terminal/test_download_service.py
+index 71fec86..cf4e83e 100644
+--- a/terminal/tests/terminal/test_download_service.py
++++ b/terminal/tests/terminal/test_download_service.py
+@@ -97,6 +97,22 @@ class Base(unittest.TestCase):
+ 
+ 
+ class Flow(Base):
++    def test_a_child_that_cannot_start_does_not_stop_the_queue(self):
++        failed = svc.add("Missing downloader", self.files(1000), start=False)
++        following = svc.add("Next download", self.files(2000), start=False)
++        def child(item, spec):
++            if item["id"] == failed["id"]:
++                return [str(self.root / "missing-downloader")]
++            return self.child(item, spec)
++        with mock.patch.dict(os.environ, {"FAKE_NAP": "0", "FAKE_STEPS": "1"}):
++            self.assertEqual(svc.worker_main(child=child, idle_exit=0.01), 0)
++        items = {item["id"]: item for item in svc.list_items()["items"]}
++        self.assertEqual(items[failed["id"]]["state"], "failed")
++        self.assertIn("could not start", items[failed["id"]]["error"])
++        self.assertEqual(items[following["id"]]["state"], "done")
++        self.assertNotIn("child", items[failed["id"]])
++        self.assertFalse((svc.folder() / (failed["id"] + ".job.json")).exists())
++
+     def test_one_item_runs_to_done_with_progress_speed_verify_and_the_ledger(self):
+         item = svc.add("Qwen4 UD-Q4_K_XL", self.files(3_000_000, 1_000_000), start=False)
+         self.assertEqual(item["state"], "queued")
+-- 
+2.56.1
+

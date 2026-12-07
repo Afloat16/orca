@@ -1,0 +1,40 @@
+diff --git a/src/main/google/google-calendar-skipped-time.test.ts b/src/main/google/google-calendar-skipped-time.test.ts
+new file mode 100644
+--- /dev/null
++++ b/src/main/google/google-calendar-skipped-time.test.ts
+@@ -0,0 +1,15 @@
++import { expect, it } from 'vitest'
++import { timeInstant, windowBound } from './google-time-zone'
++
++it('refuses wall-clock times skipped by a zone transition instead of changing the hour', () => {
++  expect(timeInstant('2026-03-08T02:30', 'America/New_York')).toBeNull()
++  expect(timeInstant('2026-03-29T02:30', 'Europe/Berlin')).toBeNull()
++  expect(windowBound('2026-03-08T02:30', 'America/New_York', false)).toBeNull()
++  expect(windowBound('2026-03-08T01:30', 'America/New_York', false)).toBe(
++    '2026-03-08T06:30:00.000Z'
++  )
++  expect(windowBound('2026-03-08T03:30', 'America/New_York', false)).toBe(
++    '2026-03-08T07:30:00.000Z'
++  )
++  expect(windowBound('2026-03-08', 'America/New_York', false)).toBe('2026-03-08T00:00:00-05:00')
++})
+diff --git a/src/main/google/google-time-zone.ts b/src/main/google/google-time-zone.ts
+--- a/src/main/google/google-time-zone.ts
++++ b/src/main/google/google-time-zone.ts
+@@ -64,9 +64,13 @@ export function timeInstant(value: string, timeZone: string): number | null {
+   const local = LOCAL_TIME.exec(value)
+   if (local?.[1] && local[2]) {
+     // Why: a clock like 25:00 would otherwise reach Intl in zonedInstant and throw a RangeError.
+-    return Number.isNaN(Date.parse(`${local[1]}T${local[2]}:00Z`))
+-      ? null
+-      : zonedInstant(local[1], local[2], timeZone)
++    const wall = Date.parse(`${local[1]}T${local[2]}:00Z`)
++    if (Number.isNaN(wall)) {
++      return null
++    }
++    const instant = zonedInstant(local[1], local[2], timeZone)
++    // A skipped wall time must not silently become an earlier or later appointment.
++    return instant + zoneOffsetMs(instant, timeZone) === wall ? instant : null
+   }
+   const ms = TIME_WITH_OFFSET.test(value) ? Date.parse(value) : Number.NaN
+   return Number.isNaN(ms) ? null : ms

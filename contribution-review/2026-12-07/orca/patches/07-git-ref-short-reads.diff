@@ -1,0 +1,70 @@
+diff --git a/src/shared/git/worktrees/git-worktree-branch-usage.test.ts b/src/shared/git/worktrees/git-worktree-branch-usage.test.ts
+--- a/src/shared/git/worktrees/git-worktree-branch-usage.test.ts
++++ b/src/shared/git/worktrees/git-worktree-branch-usage.test.ts
+@@ -1,9 +1,18 @@
+ import { execFile } from 'node:child_process'
+-import { mkdir, mkdtemp, realpath, symlink, unlink, writeFile } from 'node:fs/promises'
++import {
++  mkdir,
++  mkdtemp,
++  open,
++  realpath,
++  symlink,
++  unlink,
++  writeFile,
++  type FileHandle
++} from 'node:fs/promises'
+ import { tmpdir } from 'node:os'
+ import { join } from 'node:path'
+ import { promisify } from 'node:util'
+-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+ import { removeTree } from '../../file-write/windows-transient-lock-removal'
+ import { probeBranchUsageFromWorktreeAdmin } from './git-worktree-branch-usage'
+ 
+@@ -70,6 +79,31 @@ describe('probeBranchUsageFromWorktreeAdmin against real Git', () => {
+     })
+   })
+ 
++  it('keeps a checked-out branch reserved when ref reads return partial buffers', async () => {
++    await git(['worktree', 'add', '-q', join(scratchDir, 'wt-short'), '-b', 'feature'])
++    const handle = await open(join(repoPath, '.git', 'HEAD'), 'r')
++    const prototype = Object.getPrototypeOf(handle) as FileHandle
++    await handle.close()
++    const read = prototype.read
++    const shortRead = vi.spyOn(prototype, 'read').mockImplementation(function (
++      this: FileHandle,
++      buffer: Buffer,
++      offset: number,
++      length: number,
++      position: number | null
++    ) {
++      return Reflect.apply(read, this, [buffer, offset, Math.min(length, 18), position])
++    } as FileHandle['read'])
++    try {
++      await expect(probeBranchUsageFromWorktreeAdmin(repoPath, 'feature')).resolves.toMatchObject({
++        status: 'fallback',
++        watchedBranches: ['feature']
++      })
++    } finally {
++      shortRead.mockRestore()
++    }
++  })
++
+   it('fails closed as in-use when the target branch is a symref that leaves refs/heads/', async () => {
+     await git(['symbolic-ref', 'refs/heads/odd-alias', 'refs/tags/v1'])
+ 
+diff --git a/src/shared/git/worktrees/git-worktree-ref-reader.ts b/src/shared/git/worktrees/git-worktree-ref-reader.ts
+--- a/src/shared/git/worktrees/git-worktree-ref-reader.ts
++++ b/src/shared/git/worktrees/git-worktree-ref-reader.ts
+@@ -149,10 +149,6 @@ async function readBoundedRefContent(
+         return { kind: 'unresolved' }
+       }
+       chunks.push(chunk.subarray(0, bytesRead))
+-      // A short read of a regular file is EOF; avoids an extra pread per ref file.
+-      if (bytesRead < chunkSize) {
+-        break
+-      }
+     }
+     const text = decodeStrictUtf8(chunks.length === 1 ? chunks[0] : Buffer.concat(chunks))
+     return text === null

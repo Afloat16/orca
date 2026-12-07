@@ -1,0 +1,86 @@
+From 23fd5da97702a10d55cdce117d1892f5b95f02d2 Mon Sep 17 00:00:00 2001
+From: Afloat16 <132809511+Afloat16@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 22:42:36 -0800
+Subject: [PATCH] [Other] Isolate temporary files for concurrent atomic state
+ writes
+
+---
+ terminal/strata_control/atomic.py       | 13 ++++++++++---
+ terminal/tests/time_skip/test_atomic.py | 26 +++++++++++++++++++++++++
+ 2 files changed, 36 insertions(+), 3 deletions(-)
+
+diff --git a/terminal/strata_control/atomic.py b/terminal/strata_control/atomic.py
+index 0a60b1b..4ac6c60 100644
+--- a/terminal/strata_control/atomic.py
++++ b/terminal/strata_control/atomic.py
+@@ -9,6 +9,7 @@ to wait that split second and try again; any other error, and a PermissionError
+ from __future__ import annotations
+ 
+ import os
++import tempfile
+ import time
+ from pathlib import Path
+ from typing import Union
+@@ -46,6 +47,12 @@ def replace(src: PathLike, dst: PathLike, *, patience: float = PATIENCE_S, sleep
+ def write_text(path: PathLike, text: str, *, encoding: str = "utf-8") -> None:
+     """Write `text` to `path` through a neighbouring temporary file, so a reader never sees half a record."""
+     target = Path(path)
+-    tmp = target.with_suffix(target.suffix + ".tmp") if target.suffix else target.with_name(target.name + ".tmp")
+-    tmp.write_text(text, encoding=encoding)
+-    replace(tmp, target)
++    stream = tempfile.NamedTemporaryFile(mode="w", encoding=encoding, dir=target.parent,
++                                         prefix=target.name + ".", suffix=".tmp", delete=False)
++    tmp = Path(stream.name)
++    try:
++        with stream:
++            stream.write(text)
++        replace(tmp, target)
++    finally:
++        tmp.unlink(missing_ok=True)
+diff --git a/terminal/tests/time_skip/test_atomic.py b/terminal/tests/time_skip/test_atomic.py
+index caa7414..c0aecc9 100644
+--- a/terminal/tests/time_skip/test_atomic.py
++++ b/terminal/tests/time_skip/test_atomic.py
+@@ -3,6 +3,8 @@
+ from __future__ import annotations
+ 
+ import os
++import threading
++from concurrent.futures import ThreadPoolExecutor
+ import sys
+ import tempfile
+ import unittest
+@@ -53,6 +55,30 @@ class TestReplace(unittest.TestCase):
+             with self.assertRaises(PermissionError):
+                 atomic.replace("x", "y", patience=1.0, sleep=lambda s: now.__setitem__(0, now[0] + 0.5), clock=lambda: now[0])
+ 
++    def test_concurrent_writers_do_not_share_a_temporary_file(self):
++        target = self.tmp / "state.json"
++        texts = ('{"writer":"first"}', '{"writer":"second"}')
++        ready = threading.Barrier(2)
++        real = atomic.replace
++        def together(src, dst):
++            ready.wait(timeout=5)
++            return real(src, dst)
++        with mock.patch.object(atomic, "replace", side_effect=together), ThreadPoolExecutor(max_workers=2) as pool:
++            writes = [pool.submit(atomic.write_text, target, text) for text in texts]
++            for written in writes:
++                written.result(timeout=10)
++        self.assertIn(target.read_text(), texts)
++        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["state.json"])
++
++    def test_failed_replace_keeps_the_old_file_and_removes_its_temporary_file(self):
++        target = self.tmp / "state.json"
++        target.write_text("old", encoding="utf-8")
++        with mock.patch.object(atomic, "replace", side_effect=PermissionError("read only")):
++            with self.assertRaises(PermissionError):
++                atomic.write_text(target, "new")
++        self.assertEqual(target.read_text(), "old")
++        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["state.json"])
++
+     def test_write_text_leaves_no_temporary_file(self):
+         atomic.write_text(self.tmp / "run.json", "{}")
+         self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["run.json"])
+-- 
+2.56.1
+

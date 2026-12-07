@@ -1,0 +1,435 @@
+{
+  "method": "Applied every patch hunk to the pinned GitHub source and verified baseline Git blob hashes; all Strata post-change hashes match the patch index. This is artifact integrity verification, not a new runtime test.",
+  "items": [
+    {
+      "id": "strata-01",
+      "repository": "Niko1221/Strata",
+      "base": "209be8e612f987e3f1ccb76f74e2dd16368106eb",
+      "files": [
+        {
+          "path": "terminal/serve/structured.py",
+          "sha": "7548a2133a2d495d0053297071d7061b1b20d7c9",
+          "bytes": 12076
+        },
+        {
+          "path": "terminal/serve/test_structured.py",
+          "sha": "1c68513f05c09401e74d3bb79cee6a60f73ec543",
+          "bytes": 20779
+        }
+      ]
+    },
+    {
+      "id": "strata-02",
+      "repository": "Niko1221/Strata",
+      "base": "209be8e612f987e3f1ccb76f74e2dd16368106eb",
+      "files": [
+        {
+          "path": "terminal/serve/structured.py",
+          "sha": "704bf7342cb3d1c768402e5c4dafa9d031c5bc73",
+          "bytes": 12487
+        },
+        {
+          "path": "terminal/serve/test_structured.py",
+          "sha": "43b3116f92a4ec7aaded8b681b0bc260811767f8",
+          "bytes": 21396
+        }
+      ]
+    },
+    {
+      "id": "strata-03",
+      "repository": "Niko1221/Strata",
+      "base": "209be8e612f987e3f1ccb76f74e2dd16368106eb",
+      "files": [
+        {
+          "path": "terminal/serve/prometheus.py",
+          "sha": "7fdd9cfe09ecea606235a4f5d35c03359cdbeb2b",
+          "bytes": 9574
+        },
+        {
+          "path": "terminal/serve/test_prometheus.py",
+          "sha": "4a8b7abc0231394e38290015e84b2dd159bbdf42",
+          "bytes": 9596
+        }
+      ]
+    },
+    {
+      "id": "strata-04",
+      "repository": "Niko1221/Strata",
+      "base": "209be8e612f987e3f1ccb76f74e2dd16368106eb",
+      "files": [
+        {
+          "path": "terminal/strata_cli/client.py",
+          "sha": "854772c78499277e5835a51f6a51f0dceadd00bb",
+          "bytes": 32269
+        },
+        {
+          "path": "terminal/tests/terminal/test_client_truncated_http.py",
+          "sha": "401a6d4aba83bf178022732fd48428bac6aa8be3",
+          "bytes": 1545
+        }
+      ]
+    },
+    {
+      "id": "strata-05",
+      "repository": "Niko1221/Strata",
+      "base": "209be8e612f987e3f1ccb76f74e2dd16368106eb",
+      "files": [
+        {
+          "path": "terminal/strata_control/download_service.py",
+          "sha": "3020514898ba8bc1d29a7127c30241a3b49e4218",
+          "bytes": 25132
+        },
+        {
+          "path": "terminal/tests/terminal/test_download_service.py",
+          "sha": "cf4e83e4db4152592dfb01437da352181c33a150",
+          "bytes": 16262
+        }
+      ]
+    },
+    {
+      "id": "strata-06",
+      "repository": "Niko1221/Strata",
+      "base": "209be8e612f987e3f1ccb76f74e2dd16368106eb",
+      "files": [
+        {
+          "path": "terminal/strata_control/download_service.py",
+          "sha": "415fc17c4b3fbe0619df44a8b4f48669a5466417",
+          "bytes": 24592
+        },
+        {
+          "path": "terminal/tests/terminal/test_download_service.py",
+          "sha": "c79cd5ad949c86339f31a0d749f62be9490c649b",
+          "bytes": 16621
+        }
+      ]
+    },
+    {
+      "id": "strata-07",
+      "repository": "Niko1221/Strata",
+      "base": "209be8e612f987e3f1ccb76f74e2dd16368106eb",
+      "files": [
+        {
+          "path": "terminal/strata_control/download_files.py",
+          "sha": "19204e273a0a572cd1939dfa503b65a83433cfd5",
+          "bytes": 4594
+        },
+        {
+          "path": "terminal/tests/terminal/test_download_service.py",
+          "sha": "c2cedbf64cc90bd07564c818d3987f05690e0c1b",
+          "bytes": 17747
+        }
+      ]
+    },
+    {
+      "id": "strata-08",
+      "repository": "Niko1221/Strata",
+      "base": "209be8e612f987e3f1ccb76f74e2dd16368106eb",
+      "files": [
+        {
+          "path": "terminal/strata_control/atomic.py",
+          "sha": "4ac6c60a1f0bc676bf3ce564f8351f3fc8f3f881",
+          "bytes": 2446
+        },
+        {
+          "path": "terminal/tests/time_skip/test_atomic.py",
+          "sha": "c0aecc931c62d4e881bc5ccf975957ca41057133",
+          "bytes": 3815
+        }
+      ]
+    },
+    {
+      "id": "strata-09",
+      "repository": "Niko1221/Strata",
+      "base": "209be8e612f987e3f1ccb76f74e2dd16368106eb",
+      "files": [
+        {
+          "path": "terminal/strata_control/download_service.py",
+          "sha": "27c80098b2f58dfb68265f7b2e0a3bd0a8963086",
+          "bytes": 24734
+        },
+        {
+          "path": "terminal/tests/terminal/test_download_service.py",
+          "sha": "5d60df48fcf150cac0f16d91350cd5ece16e5a13",
+          "bytes": 16339
+        }
+      ]
+    },
+    {
+      "id": "strata-10",
+      "repository": "Niko1221/Strata",
+      "base": "209be8e612f987e3f1ccb76f74e2dd16368106eb",
+      "files": [
+        {
+          "path": "terminal/strata_cli/client.py",
+          "sha": "a90d6fc807be256a9cccaeb31f58dec88c63a5e5",
+          "bytes": 32338
+        },
+        {
+          "path": "terminal/strata_control/loopback.py",
+          "sha": "2c6939c53fbe07f12de1002e76bfcacbb2912be7",
+          "bytes": 1167
+        },
+        {
+          "path": "terminal/tests/terminal/test_loopback.py",
+          "sha": "17aa5ba2b0f774bbd2a8af1c78907530b1237d31",
+          "bytes": 3152
+        }
+      ]
+    },
+    {
+      "id": "strata-11",
+      "repository": "Niko1221/Strata",
+      "base": "209be8e612f987e3f1ccb76f74e2dd16368106eb",
+      "files": [
+        {
+          "path": "app/host/server/chat-uploads.mjs",
+          "sha": "c8c3d57e40a98dcd28d257f9d245d14f956c52af",
+          "bytes": 7788
+        },
+        {
+          "path": "app/host/tests/multipart-delimiters.test.mjs",
+          "sha": "d0150044381eee8af2fa617f817e18efc9285aa2",
+          "bytes": 2798
+        }
+      ]
+    },
+    {
+      "id": "strata-12",
+      "repository": "Niko1221/Strata",
+      "base": "209be8e612f987e3f1ccb76f74e2dd16368106eb",
+      "files": [
+        {
+          "path": "app/host/server/agent/custom-command-run.mjs",
+          "sha": "32ac91915446ce60fd8dc22f9d355f08068e4984",
+          "bytes": 6431
+        },
+        {
+          "path": "app/host/tests/custom-command-utf8.test.mjs",
+          "sha": "34c2540ff1bf2fe3c9a99bbe2f0b110b11081517",
+          "bytes": 1763
+        }
+      ]
+    },
+    {
+      "id": "strata-13",
+      "repository": "Niko1221/Strata",
+      "base": "209be8e612f987e3f1ccb76f74e2dd16368106eb",
+      "files": [
+        {
+          "path": "app/host/server/skill-files.mjs",
+          "sha": "77560ba9572841bcef5e8b910dafa16edd08929c",
+          "bytes": 14112
+        },
+        {
+          "path": "app/host/tests/skill-archive-retention.test.mjs",
+          "sha": "3558d7463b26034af989a7b2f2867796d891dca6",
+          "bytes": 1490
+        }
+      ]
+    },
+    {
+      "id": "strata-14",
+      "repository": "Niko1221/Strata",
+      "base": "209be8e612f987e3f1ccb76f74e2dd16368106eb",
+      "files": [
+        {
+          "path": "app/host/server/skill-files.mjs",
+          "sha": "37260dff3598f4628416159234b50f3865033c34",
+          "bytes": 14189
+        },
+        {
+          "path": "app/host/tests/skill-extra-layout.test.mjs",
+          "sha": "a979d2928dd9f6be6ad1585eaf47bd80bf14f3ac",
+          "bytes": 2451
+        }
+      ]
+    },
+    {
+      "id": "strata-15",
+      "repository": "Niko1221/Strata",
+      "base": "209be8e612f987e3f1ccb76f74e2dd16368106eb",
+      "files": [
+        {
+          "path": "app/host/server/local-share.mjs",
+          "sha": "d477ca5aff0cdc9f1159eebccd438d449a7891a2",
+          "bytes": 4023
+        },
+        {
+          "path": "app/host/tests/share-lifecycle.test.mjs",
+          "sha": "8de2a73fc7378f585ec1585f26c4cb0358b05029",
+          "bytes": 2894
+        }
+      ]
+    },
+    {
+      "id": "strata-16",
+      "repository": "Niko1221/Strata",
+      "base": "209be8e612f987e3f1ccb76f74e2dd16368106eb",
+      "files": [
+        {
+          "path": "app/host/server/store.mjs",
+          "sha": "7b07b0324320ee8bfd0be05bb1b25f649015dc8e",
+          "bytes": 8939
+        },
+        {
+          "path": "app/host/tests/store-atomic.test.mjs",
+          "sha": "f1476b890e7bb23a55090246b74c784163bb3009",
+          "bytes": 3974
+        }
+      ]
+    },
+    {
+      "id": "strata-17",
+      "repository": "Niko1221/Strata",
+      "base": "209be8e612f987e3f1ccb76f74e2dd16368106eb",
+      "files": [
+        {
+          "path": "app/host/server/agent/gateway-client.mjs",
+          "sha": "f508f64de9d2044b88ef0f4571d1ebf15506b56a",
+          "bytes": 7911
+        },
+        {
+          "path": "app/host/tests/gateway-reconnect.test.mjs",
+          "sha": "baad53aeb627a9207593c5331b2ce75712d176fc",
+          "bytes": 1635
+        }
+      ]
+    },
+    {
+      "id": "strata-18",
+      "repository": "Niko1221/Strata",
+      "base": "209be8e612f987e3f1ccb76f74e2dd16368106eb",
+      "files": [
+        {
+          "path": "app/host/server/model-providers.mjs",
+          "sha": "3b45f1ab80ca3a5cf290d80749d18b3255d169c0",
+          "bytes": 21094
+        },
+        {
+          "path": "app/host/tests/model-provider-completion.test.mjs",
+          "sha": "311887141840177827ee80e81552dff0ee53ace8",
+          "bytes": 2831
+        }
+      ]
+    },
+    {
+      "id": "mailbox-colon-literals",
+      "repository": "stablyai/orca",
+      "base": "3811ac532ccf5cdd93ce527b9b19c6a3b629de3f",
+      "files": [
+        {
+          "path": "src/shared/google/email-address-list-colons.test.ts",
+          "sha": "6500215a55a258e059256abaec77a60f170c3634",
+          "bytes": 329
+        },
+        {
+          "path": "src/shared/google/email-address-list.ts",
+          "sha": "0a417b546fe87f94f3d70d5a3bdab8e4fd104ab9",
+          "bytes": 4383
+        }
+      ]
+    },
+    {
+      "id": "mime-filename-continuations",
+      "repository": "stablyai/orca",
+      "base": "3811ac532ccf5cdd93ce527b9b19c6a3b629de3f",
+      "files": [
+        {
+          "path": "src/main/google/gmail-mime-filename-continuation.test.ts",
+          "sha": "c7854940963d9c2177cda54ac6f82bc5bf427eef",
+          "bytes": 881
+        },
+        {
+          "path": "src/main/google/gmail-mime-message.ts",
+          "sha": "789d0f815bcbf527400bd76d27c17c2cc04177b9",
+          "bytes": 5809
+        }
+      ]
+    },
+    {
+      "id": "sheets-signed-numeric-input",
+      "repository": "stablyai/orca",
+      "base": "3811ac532ccf5cdd93ce527b9b19c6a3b629de3f",
+      "files": [
+        {
+          "path": "src/main/google/google-sheets-numeric-input.test.ts",
+          "sha": "4257da8094b67d5881156743eea8276d4df0b8fc",
+          "bytes": 409
+        },
+        {
+          "path": "src/main/google/google-sheets.ts",
+          "sha": "44c9e6d69961272df9894da6e421c23c8b98cbbb",
+          "bytes": 11850
+        }
+      ]
+    },
+    {
+      "id": "docs-code-span-padding",
+      "repository": "stablyai/orca",
+      "base": "3811ac532ccf5cdd93ce527b9b19c6a3b629de3f",
+      "files": [
+        {
+          "path": "src/main/google/google-docs-code-span-padding.test.ts",
+          "sha": "ab69d29168d2194cb91ab5c4314d6ca4feab4999",
+          "bytes": 523
+        },
+        {
+          "path": "src/main/google/google-docs-markdown.ts",
+          "sha": "4319dbc6c74e5e31e2c0b0a5461de46197531e79",
+          "bytes": 12056
+        }
+      ]
+    },
+    {
+      "id": "calendar-skipped-local-time",
+      "repository": "stablyai/orca",
+      "base": "3811ac532ccf5cdd93ce527b9b19c6a3b629de3f",
+      "files": [
+        {
+          "path": "src/main/google/google-calendar-skipped-time.test.ts",
+          "sha": "bad6faa50ac0896bbd111c2edb27342f8543fc2c",
+          "bytes": 739
+        },
+        {
+          "path": "src/main/google/google-time-zone.ts",
+          "sha": "2a165b4286f8c8a1fb75c0c1c374868edb2f5b25",
+          "bytes": 4749
+        }
+      ]
+    },
+    {
+      "id": "google-trigger-stop-race",
+      "repository": "stablyai/orca",
+      "base": "3811ac532ccf5cdd93ce527b9b19c6a3b629de3f",
+      "files": [
+        {
+          "path": "src/main/google/google-trigger-checker.ts",
+          "sha": "ce60e52279386e816e212955f2918d766fa20aea",
+          "bytes": 12225
+        },
+        {
+          "path": "src/main/google/google-trigger-stop.test.ts",
+          "sha": "f4ea8730327aed3534830ec230c3794921aaa9a8",
+          "bytes": 2726
+        }
+      ]
+    },
+    {
+      "id": "git-ref-short-reads",
+      "repository": "stablyai/orca",
+      "base": "3811ac532ccf5cdd93ce527b9b19c6a3b629de3f",
+      "files": [
+        {
+          "path": "src/shared/git/worktrees/git-worktree-branch-usage.test.ts",
+          "sha": "253097c7495323ba28a6e55baa535292a4277568",
+          "bytes": 9746
+        },
+        {
+          "path": "src/shared/git/worktrees/git-worktree-ref-reader.ts",
+          "sha": "b4e884acb217ddbb0ea54afa21138827b8e530c9",
+          "bytes": 9440
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+diff --git a/src/main/google/google-sheets-numeric-input.test.ts b/src/main/google/google-sheets-numeric-input.test.ts
+new file mode 100644
+--- /dev/null
++++ b/src/main/google/google-sheets-numeric-input.test.ts
+@@ -0,0 +1,11 @@
++import { expect, it } from 'vitest'
++import { cellsForInput } from './google-sheets'
++
++it('keeps signed decimal and exponent numbers available to USER_ENTERED parsing', () => {
++  expect(
++    cellsForInput(
++      [['-.5', '+1e3', '-2.5E-4', '-2.', '-3', '-SUM(A1:A2)', '=1+1', '@tag', '-1e']],
++      false
++    )
++  ).toEqual([['-.5', '+1e3', '-2.5E-4', '-2.', '-3', "'-SUM(A1:A2)", "'=1+1", "'@tag", "'-1e"]])
++})
+diff --git a/src/main/google/google-sheets.ts b/src/main/google/google-sheets.ts
+--- a/src/main/google/google-sheets.ts
++++ b/src/main/google/google-sheets.ts
+@@ -188,7 +188,7 @@ export function cellsForInput(values: Cell[][], formulas: boolean): Cell[][] {
+       !formulas &&
+       typeof cell === 'string' &&
+       /^[=+\-@]/.test(cell) &&
+-      !/^[+-]?\d+(\.\d+)?$/.test(cell)
++      !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(cell)
+         ? `'${cell}`
+         : cell
+     )

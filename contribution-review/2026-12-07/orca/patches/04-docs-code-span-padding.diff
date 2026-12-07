@@ -1,0 +1,36 @@
+diff --git a/src/main/google/google-docs-code-span-padding.test.ts b/src/main/google/google-docs-code-span-padding.test.ts
+new file mode 100644
+--- /dev/null
++++ b/src/main/google/google-docs-code-span-padding.test.ts
+@@ -0,0 +1,14 @@
++import { expect, it } from 'vitest'
++import { markdownToDocText } from './google-docs-markdown'
++
++it('removes code-span padding while keeping literal spaces and later style positions', () => {
++  expect(markdownToDocText('Use `` `name` `` then **next**.')).toEqual({
++    text: 'Use `name` then next.',
++    paragraphs: [{ start: 0, end: 21 }],
++    spans: [
++      { start: 4, end: 10, code: true },
++      { start: 16, end: 20, bold: true }
++    ]
++  })
++  expect(markdownToDocText('`  x  ` and `   `').text).toBe(' x  and    ')
++})
+diff --git a/src/main/google/google-docs-markdown.ts b/src/main/google/google-docs-markdown.ts
+--- a/src/main/google/google-docs-markdown.ts
++++ b/src/main/google/google-docs-markdown.ts
+@@ -167,7 +167,12 @@ function inline(line: string, offset: number): { text: string; spans: Span[] } {
+     const start = offset + text.length
+     if (ticks !== undefined) {
+       // Code spans keep backslashes literally; other inline text uses Markdown escapes.
+-      text += line.slice(match.index + ticks.length, last - ticks.length)
++      const content = line.slice(match.index + ticks.length, last - ticks.length)
++      // CommonMark removes one padding space from each end, except for all-space spans.
++      text +=
++        content.startsWith(' ') && content.endsWith(' ') && /[^ ]/.test(content)
++          ? content.slice(1, -1)
++          : content
+       spans.push({ start, end: offset + text.length, code: true })
+       continue
+     }

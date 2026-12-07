@@ -1,0 +1,73 @@
+From 32e3d5fd1b48696d640e88b879b4bc88869efe14 Mon Sep 17 00:00:00 2001
+From: Afloat16 <132809511+Afloat16@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 22:33:19 -0800
+Subject: [PATCH] [GUI] Decode command output across UTF-8 pipe boundaries
+
+---
+ app/host/server/agent/custom-command-run.mjs |  4 ++-
+ app/host/tests/custom-command-utf8.test.mjs  | 38 ++++++++++++++++++++
+ 2 files changed, 41 insertions(+), 1 deletion(-)
+ create mode 100644 app/host/tests/custom-command-utf8.test.mjs
+
+diff --git a/app/host/server/agent/custom-command-run.mjs b/app/host/server/agent/custom-command-run.mjs
+index a54f70a..32ac919 100644
+--- a/app/host/server/agent/custom-command-run.mjs
++++ b/app/host/server/agent/custom-command-run.mjs
+@@ -86,7 +86,9 @@ export function runCommand({ command, input = '', cwd, callCwd, shell = 'auto',
+       child = spawn(plan.file, plan.args, { shell: plan.shell, windowsHide: true, detached: ownGroup(), cwd: where.cwd, env: { ...process.env, STRATA_INPUT: String(input ?? '') }, stdio: ['ignore', 'pipe', 'pipe'] });
+     } catch (e) { return resolve({ ok: false, text: `The command could not start in ${plan.name}: ${e.message}` }); }
+     let text = '', cut = false, timedOut = false;
+-    const take = chunk => { if (text.length < OUT_MAX + 1) text += chunk.toString(); else cut = true; };
++    const take = chunk => { if (text.length < OUT_MAX + 1) text += chunk; else cut = true; };
++    // Each pipe keeps its own partial UTF-8 character until the following read.
++    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
+     child.stdout.on('data', take); child.stderr.on('data', take);
+     const timer = setTimeout(() => { timedOut = true; endTree(child); }, limit * 1000);
+     child.on('error', e => { clearTimeout(timer); resolve({ ok: false, text: `The command could not start in ${plan.name}: ${e.message}` }); });
+diff --git a/app/host/tests/custom-command-utf8.test.mjs b/app/host/tests/custom-command-utf8.test.mjs
+new file mode 100644
+index 0000000..34c2540
+--- /dev/null
++++ b/app/host/tests/custom-command-utf8.test.mjs
+@@ -0,0 +1,38 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { runCommand } from '../server/agent/custom-command-run.mjs';
++
++const node = JSON.stringify(process.execPath);
++
++test('command tools preserve UTF-8 split across stdout and stderr pipe reads', async () => {
++  const dir = mkdtempSync(join(tmpdir(), 'strata-command-utf8-'));
++  try {
++    writeFileSync(join(dir, 'split.mjs'), `
++      import { setTimeout } from 'node:timers/promises';
++      const out = Buffer.from('你好🌍');
++      const err = Buffer.from('café');
++      process.stdout.write(out.subarray(0, 1));
++      process.stderr.write(err.subarray(0, 4));
++      await setTimeout(100);
++      process.stdout.write(out.subarray(1, 7));
++      process.stderr.write(err.subarray(4));
++      await setTimeout(100);
++      process.stdout.write(out.subarray(7));
++    `);
++    const result = await runCommand({ command: `${node} split.mjs`, cwd: dir });
++    assert.equal(result.ok, true);
++    assert.ok(result.text.includes('你好'), result.text);
++    assert.ok(result.text.includes('🌍'), result.text);
++    assert.ok(result.text.includes('é'), result.text);
++    assert.equal(result.text.includes('\ufffd'), false, result.text);
++    assert.equal([...result.text].sort().join(''), [...'你好🌍café'].sort().join(''));
++  } finally { rmSync(dir, { recursive: true, force: true }); }
++});
++
++test('a trailing incomplete UTF-8 sequence is flushed when the command exits', async () => {
++  const result = await runCommand({ command: `${node} -e "process.stdout.write(Buffer.from([97, 226, 130]))"` });
++  assert.deepEqual(result, { ok: true, text: 'a\ufffd' });
++});
+-- 
+2.56.1
+

@@ -1,0 +1,129 @@
+From f542ae0716265679231cb7ef1acf2bfaee4ec8cc Mon Sep 17 00:00:00 2001
+From: Afloat16 <132809511+Afloat16@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 22:44:43 -0800
+Subject: [PATCH] [GUI] Finish provider streams at their protocol completion
+ event
+
+---
+ app/host/server/model-providers.mjs           | 15 +++---
+ .../tests/model-provider-completion.test.mjs  | 54 +++++++++++++++++++
+ 2 files changed, 62 insertions(+), 7 deletions(-)
+ create mode 100644 app/host/tests/model-provider-completion.test.mjs
+
+diff --git a/app/host/server/model-providers.mjs b/app/host/server/model-providers.mjs
+index b555dee..3b45f1a 100644
+--- a/app/host/server/model-providers.mjs
++++ b/app/host/server/model-providers.mjs
+@@ -228,7 +228,7 @@ export function createModelProviders({ directory, changed = () => {}, fetchImpl
+     const res = await request(connection, protocol === 'anthropic' ? 'messages' : protocol === 'openai-responses' ? 'responses' : 'chat/completions', { method: 'POST', body: JSON.stringify(payload), signal: requestSignal });
+     if (!res.body) fail('The model API returned an empty response.');
+     onFrame({ type: 'start', model: model.name, contextMax: model.contextMax, demo: false });
+-    let tokensIn = null, tokensOut = null, textLength = 0, firstToken = null, finished = false;
++    let tokensIn = null, tokensOut = null, textLength = 0, firstToken = null, finished = false, terminated = false;
+     function emit(type, value) {
+       if (typeof value !== 'string' || !value) return;
+       if (firstToken === null) firstToken = Date.now() - started;
+@@ -246,11 +246,11 @@ export function createModelProviders({ directory, changed = () => {}, fetchImpl
+         if (data.type === 'message_start') usage(data.message?.usage);
+         if (data.type === 'content_block_delta') { emit('delta', data.delta?.text); emit('reasoning', data.delta?.thinking); }
+         if (data.type === 'message_delta') usage(data.usage);
+-        if (data.type === 'message_stop') finished = true;
++        if (data.type === 'message_stop') finished = terminated = true;
+       } else if (protocol === 'openai-responses') {
+         if (['response.output_text.delta', 'response.refusal.delta'].includes(data.type)) emit('delta', data.delta);
+         if (data.type === 'response.reasoning_summary_text.delta') emit('reasoning', data.delta);
+-        if (data.type === 'response.completed') { usage(data.response?.usage); finished = true; }
++        if (data.type === 'response.completed') { usage(data.response?.usage); finished = terminated = true; }
+         if (data.type === 'response.incomplete') fail('The API stopped before completing the response. Partial output is preserved.');
+       } else {
+         const choice = data.choices?.find(c => c.index === 0) ?? data.choices?.[0];
+@@ -267,21 +267,22 @@ export function createModelProviders({ directory, changed = () => {}, fetchImpl
+       if (!value) {
+         if (!eventData.length) return;
+         const raw = eventData.join('\n'); eventData = [];
+-        if (raw === '[DONE]') { finished = true; return; }
++        if (raw === '[DONE]') { finished = terminated = true; return; }
+         let data; try { data = JSON.parse(raw); } catch { fail('The model API sent an invalid stream event. Partial output is preserved.'); }
+         consume(data);
+       } else if (value.startsWith('data:')) eventData.push(value.slice(5).trimStart());
+     };
+     try {
+-      for (;;) {
++      // Protocol completion need not coincide with the provider closing its HTTP body.
++      while (!terminated) {
+         const { done, value } = await reader.read();
+         if (done) break;
+         buffer += decoder.decode(value, { stream: true });
+         if (buffer.length > 4 * 1024 * 1024) fail('The model API sent an oversized stream event.');
+         let end;
+-        while ((end = buffer.indexOf('\n')) >= 0) { line(buffer.slice(0, end).replace(/\r$/, '')); buffer = buffer.slice(end + 1); }
++        while (!terminated && (end = buffer.indexOf('\n')) >= 0) { line(buffer.slice(0, end).replace(/\r$/, '')); buffer = buffer.slice(end + 1); }
+       }
+-      if (buffer) line(buffer.replace(/\r$/, '')); line('');
++      if (!terminated) { if (buffer) line(buffer.replace(/\r$/, '')); line(''); }
+       requestSignal.throwIfAborted();
+       if (!finished) fail('The API connection ended early. Partial output is preserved; try again.');
+       if (!textLength) fail('The model returned no text. Choose a model that supports text chat.');
+diff --git a/app/host/tests/model-provider-completion.test.mjs b/app/host/tests/model-provider-completion.test.mjs
+new file mode 100644
+index 0000000..3118871
+--- /dev/null
++++ b/app/host/tests/model-provider-completion.test.mjs
+@@ -0,0 +1,54 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { createServer } from 'node:http';
++import { mkdtempSync, rmSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { createModelProviders } from '../server/model-providers.mjs';
++
++const events = {
++  'openai-chat': [
++    { choices: [{ index: 0, delta: { content: 'Complete answer' } }] },
++    { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
++    { choices: [], usage: { prompt_tokens: 4, completion_tokens: 2 } },
++    '[DONE]',
++  ],
++  'openai-responses': [
++    { type: 'response.output_text.delta', delta: 'Complete answer' },
++    { type: 'response.completed', response: { usage: { input_tokens: 4, output_tokens: 2 } } },
++  ],
++  anthropic: [
++    { type: 'message_start', message: { usage: { input_tokens: 4 } } },
++    { type: 'content_block_delta', delta: { text: 'Complete answer' } },
++    { type: 'message_delta', usage: { output_tokens: 2 } },
++    { type: 'message_stop' },
++  ],
++};
++
++for (const [protocol, frames] of Object.entries(events)) {
++  test(`${protocol} completes at its terminal event before the HTTP body closes`, { timeout: 5000 }, async t => {
++    const directory = mkdtempSync(join(tmpdir(), 'strata-provider-end-'));
++    const disconnected = Promise.withResolvers();
++    const server = createServer(async (req, res) => {
++      for await (const _ of req) { /* consume the request */ }
++      res.on('close', () => disconnected.resolve());
++      res.writeHead(200, { 'content-type': 'text/event-stream' });
++      for (const frame of frames) res.write('data: ' + (typeof frame === 'string' ? frame : JSON.stringify(frame)) + '\n\n');
++      // The provider has finished its protocol, but deliberately leaves the transport open.
++    });
++    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
++    t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); rmSync(directory, { recursive: true, force: true }); });
++    const service = createModelProviders({ directory });
++    const connection = service.save({ kind: 'custom', name: 'Fixture', baseUrl: `http://127.0.0.1:${server.address().port}`, protocol, models: [{ id: 'fixture' }] }).connections[0];
++    const received = [];
++    const result = await service.stream({
++      selection: { connectionId: connection.id, modelId: 'fixture' }, message: 'Hello',
++      signal: AbortSignal.timeout(1500), onFrame: frame => received.push(frame),
++    });
++    assert.equal(received.filter(frame => frame.type === 'delta').map(frame => frame.text).join(''), 'Complete answer');
++    assert.equal(received.at(-1).type, 'done');
++    assert.equal(result.tokensIn, 4);
++    assert.equal(result.tokensOut, 2, 'usage after finish_reason is retained');
++    await disconnected.promise;
++  });
++}
+-- 
+2.56.1
+

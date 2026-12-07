@@ -1,0 +1,83 @@
+From e5e626534a97b034190cec0aa2b9e33673d43c5a Mon Sep 17 00:00:00 2001
+From: Afloat16 <132809511+Afloat16@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 22:29:07 -0800
+Subject: [PATCH] [TUI] Report truncated chunked telemetry as a recoverable
+ connection error
+
+---
+ terminal/strata_cli/client.py                 |  3 +-
+ .../terminal/test_client_truncated_http.py    | 41 +++++++++++++++++++
+ 2 files changed, 43 insertions(+), 1 deletion(-)
+ create mode 100644 terminal/tests/terminal/test_client_truncated_http.py
+
+diff --git a/terminal/strata_cli/client.py b/terminal/strata_cli/client.py
+index 496bb56..854772c 100644
+--- a/terminal/strata_cli/client.py
++++ b/terminal/strata_cli/client.py
+@@ -2,6 +2,7 @@
+ 
+ from __future__ import annotations
+ 
++import http.client
+ import json
+ import math
+ import re
+@@ -135,7 +136,7 @@ class Endpoint:
+                 raise ClientError("telemetry endpoint redirected; use the final server root",
+                                   http_status=e.code) from e
+             raise ClientError(f"telemetry request failed: HTTP {e.code}", http_status=e.code) from e
+-        except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as e:
++        except (urllib.error.URLError, TimeoutError, socket.timeout, OSError, http.client.HTTPException) as e:
+             raise ClientError(f"cannot reach Strata server: {type(e).__name__}") from e
+         try:
+             data = json.loads(body)
+diff --git a/terminal/tests/terminal/test_client_truncated_http.py b/terminal/tests/terminal/test_client_truncated_http.py
+new file mode 100644
+index 0000000..401a6d4
+--- /dev/null
++++ b/terminal/tests/terminal/test_client_truncated_http.py
+@@ -0,0 +1,41 @@
++"""A broken chunked telemetry reply stays a recoverable client error."""
++import threading
++import unittest
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
++
++from strata_cli.client import ClientError, Endpoint
++
++
++class TruncatedTelemetry(unittest.TestCase):
++    def test_chunked_disconnect_is_a_client_error(self):
++        class Handler(BaseHTTPRequestHandler):
++            def log_message(self, *args):
++                pass
++
++            def do_GET(self):
++                self.send_response(200)
++                self.send_header("Content-Type", "application/json")
++                self.send_header("Transfer-Encoding", "chunked")
++                self.end_headers()
++                # A complete chunk followed by a disconnected proxy: no final zero chunk.
++                self.wfile.write(b'8\r\n{"x":1}\n\r\n')
++                self.wfile.flush()
++                self.close_connection = True
++
++        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
++        worker = threading.Thread(target=server.serve_forever, daemon=True)
++        worker.start()
++        try:
++            endpoint = Endpoint(f"http://127.0.0.1:{server.server_port}")
++            with self.assertRaises(ClientError) as error:
++                endpoint.get("/v1/telemetry")
++            self.assertEqual(error.exception.exit_code, 3)
++            self.assertIsNone(error.exception.http_status)
++        finally:
++            server.shutdown()
++            server.server_close()
++            worker.join(timeout=2)
++
++
++if __name__ == "__main__":
++    unittest.main()
+-- 
+2.56.1
+

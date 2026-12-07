@@ -1,0 +1,47 @@
+From e2535658e73acf6cf77973c788c9d1534b41523f Mon Sep 17 00:00:00 2001
+From: Afloat16 <132809511+Afloat16@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 22:26:13 -0800
+Subject: [PATCH] [Engine] Escape newlines in Prometheus model labels
+
+---
+ terminal/serve/prometheus.py      |  2 +-
+ terminal/serve/test_prometheus.py | 10 ++++++++++
+ 2 files changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/terminal/serve/prometheus.py b/terminal/serve/prometheus.py
+index 7c09192..7fdd9cf 100644
+--- a/terminal/serve/prometheus.py
++++ b/terminal/serve/prometheus.py
+@@ -62,7 +62,7 @@ def _num(v, default=0):
+ 
+ def render(m: dict, lat: dict) -> str:
+     """The text for one scrape.  `m` is Service.metrics(), `lat` Latencies.snapshot()."""
+-    model = str((m.get("engine") or {}).get("model") or "strata").replace("\\", "\\\\").replace('"', '\\"')
++    model = str((m.get("engine") or {}).get("model") or "strata").replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+     lab = f'model_name="{model}"'
+     live, totals = m.get("live") or {}, m.get("totals") or {}
+     out = []
+diff --git a/terminal/serve/test_prometheus.py b/terminal/serve/test_prometheus.py
+index c9f2d08..4a8b7ab 100644
+--- a/terminal/serve/test_prometheus.py
++++ b/terminal/serve/test_prometheus.py
+@@ -76,6 +76,16 @@ class Units(unittest.TestCase):
+         self.assertEqual(got[("vllm:spec_decode_num_accepted_tokens_total", lab)], 30)
+         self.assertEqual(got[("vllm:time_to_first_token_seconds_count", lab)], 0)
+ 
++    def test_model_labels_escape_newlines_without_changing_the_model_name(self):
++        model = 'line one\nline two "quoted" \\ path'
++        metrics = {"engine": {"model": model}}
++        text = render(metrics, Latencies().snapshot())
++        got = parse(text)
++        label = r'model_name="line one\nline two \"quoted\" \\ path"'
++        self.assertIn(("vllm:num_requests_running", label), got)
++        self.assertIn(("strata:live_tok_s", label), got)
++        self.assertEqual(metrics["engine"]["model"], model)
++
+     def test_strata_names_follow_the_json(self):
+         m = {"engine": {"model": "m", "max_context": 1000},
+              "live": {"state": "reading", "queued": 0, "prompt_read": 300, "prefill_tok_s_mean": 2500.0},
+-- 
+2.56.1
+

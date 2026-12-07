@@ -1,0 +1,59 @@
+diff --git a/src/shared/google/email-address-list-colons.test.ts b/src/shared/google/email-address-list-colons.test.ts
+new file mode 100644
+--- /dev/null
++++ b/src/shared/google/email-address-list-colons.test.ts
+@@ -0,0 +1,9 @@
++import { expect, it } from 'vitest'
++import { mailboxAddresses } from './email-address-list'
++
++it('keeps colons inside quoted local parts and domain literals', () => {
++  expect(mailboxAddresses('Team: "east:ops"@example.test, ops@[IPv6:2001:db8::1];')).toEqual([
++    '"east:ops"@example.test',
++    'ops@[ipv6:2001:db8::1]'
++  ])
++})
+diff --git a/src/shared/google/email-address-list.ts b/src/shared/google/email-address-list.ts
+--- a/src/shared/google/email-address-list.ts
++++ b/src/shared/google/email-address-list.ts
+@@ -97,6 +97,29 @@ export function splitAddresses(header: string | undefined): string[] {
+   return entries.map((entry) => entry.trim()).filter((entry) => !scan(entry).blank)
+ }
+ 
++function withoutAddressPrefix(raw: string): string {
++  let quoted = false
++  let literal = false
++  let start = 0
++  for (let index = 0; index < raw.length; index++) {
++    const char = raw[index]
++    if ((quoted || literal) && char === '\\') {
++      index += 1
++    } else if (!literal && char === '"') {
++      quoted = !quoted
++    } else if (!quoted) {
++      if (char === '[') {
++        literal = true
++      } else if (char === ']') {
++        literal = false
++      } else if (!literal && char === ':') {
++        start = index + 1
++      }
++    }
++  }
++  return raw.slice(start)
++}
++
+ /**
+  * One mailbox's real address, lowercased: inside its last `<...>`, else the bare address. Never
+  * from the display name, so `"boss@x.com" <eve@x.com>` is eve@x.com.
+@@ -108,10 +131,7 @@ export function mailboxAddress(entry: string): string | null {
+   }
+   // A group (`team: a@x.com;`) prefixes its name; an obsolete route (`<@relay:a@x.com>`) its hops.
+   const raw = lastAngle ?? outside.replace(/;\s*$/, '')
+-  const address = raw
+-    .slice(raw.lastIndexOf(':') + 1)
+-    .trim()
+-    .toLowerCase()
++  const address = withoutAddressPrefix(raw).trim().toLowerCase()
+   return /^[^\s@]+@[^\s@"]+$/.test(address) ? address : null
+ }
+ 

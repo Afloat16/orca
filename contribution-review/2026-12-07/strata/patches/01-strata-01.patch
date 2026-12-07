@@ -1,0 +1,55 @@
+From c95866b2eaf7767c48cbf1c7e916b53b7a3fe78b Mon Sep 17 00:00:00 2001
+From: Afloat16 <132809511+Afloat16@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 22:23:39 -0800
+Subject: [PATCH] [Engine] Preserve backticks in fenced structured JSON
+
+---
+ terminal/serve/structured.py      |  6 +++---
+ terminal/serve/test_structured.py | 14 ++++++++++++++
+ 2 files changed, 17 insertions(+), 3 deletions(-)
+
+diff --git a/terminal/serve/structured.py b/terminal/serve/structured.py
+index 2ce31e4..7548a21 100644
+--- a/terminal/serve/structured.py
++++ b/terminal/serve/structured.py
+@@ -204,9 +204,9 @@ def extract_json(text: str) -> str:
+     if s.startswith("```"):
+         first = s.find("\n")
+         if first != -1:
+-            end = s.find("```", first + 1)
+-            if end != -1:
+-                s = s[first + 1:end].strip()
++            # Backticks may be part of a JSON string (for example a code sample).
++            # Let the string-aware object scan below find the end of the JSON.
++            s = s[first + 1:].strip()
+     start = s.find("{")
+     if start == -1:
+         return s
+diff --git a/terminal/serve/test_structured.py b/terminal/serve/test_structured.py
+index 40f941f..1c68513 100644
+--- a/terminal/serve/test_structured.py
++++ b/terminal/serve/test_structured.py
+@@ -114,6 +114,20 @@ class Structured(unittest.TestCase):
+         # Plain text callers retain normal streaming, without a JSON validation gate.
+         self.assertEqual(self.chat("Prose.", response_format={"type": "text"})[0], 200)
+ 
++    def test_fenced_json_keeps_backticks_inside_string_values(self):
++        value = {"code": "```python\nprint(1)\n```", "delimiter": "```"}
++        script = "```json\n" + json.dumps(value) + "\n```"
++        for stream in (False, True):
++            with self.subTest(stream=stream):
++                code, reply = self.chat(script, response_format={"type": "json_object"}, stream=stream)
++                self.assertEqual(code, 200, reply)
++                if stream:
++                    chunks = [json.loads(line[6:]) for line in reply.splitlines() if line.startswith("data: {")]
++                    content = "".join(c["choices"][0]["delta"].get("content", "") for c in chunks)
++                else:
++                    content = reply["choices"][0]["message"]["content"]
++                self.assertEqual(json.loads(content), value)
++
+     def test_latex_escape_repair_is_opt_in_and_only_after_a_strict_failure(self):
+         # #2893: \alpha is not a JSON escape. Off by default: still a 502. On: one retry after the strict parse failed.
+         bad = r'{"answer":"the angle \alpha and \gamma_0"}'
+-- 
+2.56.1
+
