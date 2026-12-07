@@ -1,5 +1,6 @@
 // Markdown to Docs edits, for `orca docs append` (the Docs API takes no Markdown): headings, bullet
 // and numbered lists, bold, italic, code and links. Tables and quotes go in as plain lines.
+import { continueMarkdownParagraph } from './google-docs-markdown-line-break'
 
 type Span = { start: number; end: number; bold?: true; italic?: true; code?: true; link?: string }
 type Paragraph = { start: number; end: number; heading?: number; list?: 'bullet' | 'numbered' }
@@ -204,7 +205,7 @@ export function markdownToDocText(markdown: string): MarkdownText {
       spans.push({ start, end: length, code: true })
     }
   }
-  for (const line of lines) {
+  for (const [lineIndex, line] of lines.entries()) {
     if (/^\s*```/.test(line)) {
       inCode = !inCode
       open = false
@@ -234,7 +235,11 @@ export function markdownToDocText(markdown: string): MarkdownText {
       })
       open = false
     } else if (open && !trimmed.startsWith('|')) {
-      const joined = inline(` ${trimmed.replace(/^>\s?/, '')}`, length)
+      const previous = out.at(-1) ?? ''
+      const continued = continueMarkdownParagraph(lines[lineIndex - 1] ?? '', previous)
+      out[out.length - 1] = continued
+      length += continued.length - previous.length
+      const joined = inline(trimmed.replace(/^>\s?/, ''), length)
       out[out.length - 1] += joined.text
       length += joined.text.length
       const paragraph = paragraphs.at(-1)
