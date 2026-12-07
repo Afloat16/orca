@@ -2,6 +2,16 @@ import { describe, expect, it } from 'vitest'
 import { htmlToText } from './google-html-text'
 
 describe('htmlToText', () => {
+  it('keeps table headings and values in separate cells when reading HTML mail', () => {
+    expect(
+      htmlToText(
+        '<table><tr><th>Item</th><th>Quantity</th><th>Price</th></tr>' +
+          '<tr><td><strong>Widget</strong></td><td>2</td><td>$34</td></tr>' +
+          '<tr><td>Adapter</td><td>12</td><td>$5</td></tr></table>'
+      )
+    ).toBe('Item\tQuantity\tPrice\nWidget\t2\t$34\nAdapter\t12\t$5')
+  })
+
   // Outlook and Word mail carries Windows-1252 numeric references; a surrogate is not a character.
   it('reads legacy numeric references as their characters and replaces unusable ones', () => {
     expect(

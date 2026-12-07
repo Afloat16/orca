@@ -31,6 +31,9 @@ function tagToText(tagName: string, isEndTag: boolean): string {
     return '\n'
   }
   if (isEndTag) {
+    if (tagName === 'td' || tagName === 'th') {
+      return '\t'
+    }
     return BLOCK_END.test(tagName) ? '\n' : ''
   }
   return tagName === 'li' ? '- ' : ''
