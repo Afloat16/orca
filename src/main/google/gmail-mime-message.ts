@@ -19,6 +19,7 @@ export type MimeDraft = {
 }
 
 const ASCII = /^[\x20-\x7e]*$/
+const ATTACHMENT_DISPOSITION = 'Content-Disposition: attachment; '
 
 /** A header value with no line breaks: someone else's subject must not add headers. */
 function oneLine(value: string): string {
@@ -79,15 +80,25 @@ function base64Lines(data: Buffer): string {
 
 function fileNameParam(name: string): string {
   const clean = oneLine(name).replace(/[\\/]/g, '_')
-  if (ASCII.test(clean)) {
-    return `filename="${clean.replace(/["\\]/g, '\\$&')}"`
+  const quoted = `filename="${clean.replace(/["\\]/g, '\\$&')}"`
+  const available = 998 - ATTACHMENT_DISPOSITION.length
+  if (ASCII.test(clean) && quoted.length <= available) {
+    return quoted
   }
   // encodeURIComponent leaves characters that RFC 2231 excludes from attribute-char.
   const encoded = encodeURIComponent(clean).replace(
     /['()*]/g,
     (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`
   )
-  return `filename*=UTF-8''${encoded}`
+  const single = `filename*=UTF-8''${encoded}`
+  if (single.length <= available) {
+    return single
+  }
+  // RFC 2231 continuations keep long filenames below RFC 5322's physical-line limit.
+  // Keep each escaped octet intact; the receiver joins sections before decoding UTF-8.
+  return (encoded.match(/(?:%[0-9A-F]{2}|[^%]){1,16}/g) ?? [])
+    .map((part, index) => `filename*${index}*=${index === 0 ? "UTF-8''" : ''}${part}`)
+    .join(';\r\n ')
 }
 
 function mimeTypeOf(attachment: MimeAttachment): string {
@@ -144,7 +155,7 @@ export function buildMimeMessage(
     ...draft.attachments.flatMap((attachment) => [
       `--${boundary}`,
       `Content-Type: ${mimeTypeOf(attachment)}`,
-      `Content-Disposition: attachment; ${fileNameParam(attachment.name)}`,
+      `${ATTACHMENT_DISPOSITION}${fileNameParam(attachment.name)}`,
       'Content-Transfer-Encoding: base64',
       '',
       base64Lines(attachment.data)
