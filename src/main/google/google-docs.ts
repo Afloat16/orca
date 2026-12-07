@@ -8,6 +8,8 @@ import { pageOfText } from '../../shared/tool-output-limits'
 import { GoogleToolError, parseGoogleJson, type GoogleApi } from './google-api-client'
 import { appendRequests } from './google-docs-markdown'
 import { commentsInBudget, openComments } from './google-docs-comments'
+import { replacementProblems, type ReplacePair } from './google-docs-replacement-preflight'
+export type { ReplacePair } from './google-docs-replacement-preflight'
 import {
   documentTexts,
   DocumentSchema,
@@ -27,8 +29,6 @@ import {
 } from './google-drive-files'
 
 const DOCS = 'https://docs.googleapis.com/v1/documents'
-// Docs' line break inside a paragraph (Shift+Enter).
-const VERTICAL_TAB = String.fromCharCode(11)
 
 const docLink = (id: string) => `https://docs.google.com/document/d/${id}/edit`
 
@@ -193,32 +193,18 @@ function withTab(request: unknown, tabId: string | undefined): unknown {
   )
 }
 
-export type ReplacePair = { old: string; new: string }
-
 /** Exact find-and-replace in one atomic edit, after checking every old text matches as asked. */
 export async function replaceInDoc(
   api: GoogleApi,
   args: { ref: string; pairs: ReplacePair[]; suggest?: boolean; all?: boolean; matchCase?: boolean }
 ): Promise<DocsWriteView> {
   const doc = await getDocument(api, args.ref)
-  const texts = documentTexts(doc)
-  const problems: string[] = []
-  for (const [index, pair] of args.pairs.entries()) {
-    const label =
-      args.pairs.length > 1 ? `Pair ${index + 1} ("${short(pair.old)}")` : `"${short(pair.old)}"`
-    if (pair.old.includes('\n') || pair.old.includes(VERTICAL_TAB)) {
-      problems.push(`${label} spans a line break; replace one paragraph at a time.`)
-      continue
-    }
-    const count = findInDocument(texts, pair.old, args.matchCase === true).length
-    if (count === 0) {
-      problems.push(`${label} isn't in the doc. Copy it exactly from \`orca docs read\`.`)
-    } else if (count > 1 && !args.all) {
-      problems.push(
-        `${label} is in the doc ${count} times. Quote more of the text around it, or pass --all.`
-      )
-    }
-  }
+  const problems = replacementProblems(
+    documentTexts(doc),
+    args.pairs,
+    args.matchCase === true,
+    args.all === true
+  )
   if (problems.length > 0) {
     throw new GoogleToolError(`Nothing changed. ${problems.join(' ')}`)
   }
