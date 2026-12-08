@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: validate-openclaw-60860-${{ github.ref }}
+  cancel-in-progress: true
+
 defaults:
   run:
     shell: bash
