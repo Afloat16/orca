@@ -4,6 +4,7 @@
 import { z } from 'zod'
 import { lazyZodSchema } from '../../shared/schema/lazy-zod-schema'
 import type { CalendarSuggestView, FreeSlot } from '../../shared/google/google-write-types'
+import { mailboxAddress } from '../../shared/google/email-address-list'
 import { GoogleToolError, parseGoogleJson, type GoogleApi } from './google-api-client'
 import { CALENDAR, pickCalendar } from './google-calendar-read'
 import { parseDuration } from './google-event-time'
@@ -61,9 +62,9 @@ export async function suggestCalendarTime(
     now: number
   }
 ): Promise<CalendarSuggestView> {
-  const people = [...new Set(args.with.map((entry) => entry.trim().toLowerCase()))].filter(
-    (email) => email !== api.email.toLowerCase()
-  )
+  const people = [
+    ...new Set(args.with.map((entry) => mailboxAddress(entry) ?? entry.trim().toLowerCase()))
+  ].filter((email) => email !== api.email.toLowerCase())
   const named = people.find((entry) => !/^[^\s@]+@[^\s@]+$/.test(entry))
   if (named) {
     throw new GoogleToolError(
