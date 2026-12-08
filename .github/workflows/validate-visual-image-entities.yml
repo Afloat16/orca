@@ -1,0 +1,166 @@
+name: Validate visual image attribute entities
+
+on:
+  push:
+    branches:
+      - validate/visual-image-entities-60663-20261208
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      SOURCE_SHA: a98e444adbe2edc5ee972ba6363202e3db85a05f
+      SOURCE_TREE: 8c6dc3bf7703f25a4758f3386d8dde24a25d04c9
+      PREVIOUS_SHA: c811f2e66773d8b870b3cb1a20c5a2a7785ac99a
+      ORCA_BACKGROUND_LAUNCH: '1'
+    steps:
+      - name: Checkout exact candidate source
+        uses: actions/checkout@v6
+        with:
+          ref: a98e444adbe2edc5ee972ba6363202e3db85a05f
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify source identity and delta
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          const files = execFileSync('git', ['diff', '--name-only', process.env.PREVIOUS_SHA, 'HEAD'], { encoding: 'utf8' }).trim().split('\n')
+          assert.deepEqual(files, ["package.json","pnpm-lock.yaml","src/shared/native-chat/visuals/native-chat-visual-image-entities.test.ts","src/shared/native-chat/visuals/native-chat-visual-images.ts"])
+          JS
+
+      - name: Install the repository toolchain and frozen dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+
+      - name: Require the public parser regression to reject the preceding decoder
+        run: |
+          source=src/shared/native-chat/visuals/native-chat-visual-images.ts
+          regression=src/shared/native-chat/visuals/native-chat-visual-image-entities.test.ts
+          tests_before="$(git hash-object "$regression")"
+          git show "$PREVIOUS_SHA:$source" > "$source"
+          set +e
+          timeout 900 pnpm test "$regression" --maxWorkers=2 \
+            --reporter=json --outputFile="$RUNNER_TEMP/images-old.json" \
+            > "$RUNNER_TEMP/images-old.log" 2>&1
+          status=$?
+          set -e
+          git restore --source "$SOURCE_SHA" --worktree "$source"
+          cat "$RUNNER_TEMP/images-old.log"
+          test "$status" -eq 1
+          test "$(git hash-object "$regression")" = "$tests_before"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'images-old.json'), 'utf8'))
+          assert.equal(report.numTotalTests, 2)
+          assert.equal(report.numFailedTests, 1)
+          assert.equal(report.numPassedTests, 1)
+          assert.equal(report.numRuntimeErrorTestSuites ?? 0, 0)
+          const failed = report.testResults.flatMap(result => result.assertionResults).filter(result => result.status === 'failed')
+          assert.equal(failed.length, 1)
+          assert.match(failed[0].fullName, /complete HTML attribute references/)
+          assert.match(failed[0].failureMessages.join('\n'), /café/)
+          console.log('The unchanged public-parser regression rejects the previous named-entity decoder; the existing composition control passes')
+          JS
+          git diff --exit-code
+
+      - name: Verify current visual parsing and composition
+        run: |
+          timeout 900 pnpm test src/shared/native-chat/visuals --maxWorkers=2 \
+            --reporter=json --outputFile="$RUNNER_TEMP/images-new.json" \
+            | tee "$RUNNER_TEMP/images-new.log"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'images-new.json'), 'utf8'))
+          assert.equal(report.numFailedTests, 0)
+          assert.equal(report.numRuntimeErrorTestSuites ?? 0, 0)
+          assert.ok(report.numPassedTests >= 2)
+          console.log('Current visual suites:', report.numPassedTests, 'passed')
+          JS
+
+      - name: Run the original required changed-code gate
+        run: |
+          timeout 900 pnpm check:changed --base="$PREVIOUS_SHA" --maxWorkers=2 --timeout=15 \
+            | tee "$RUNNER_TEMP/images-check-changed.log"
+
+      - name: Verify the production main bundle contains the decoder dependency
+        env:
+          ORCA_ELECTRON_VITE_TARGET: main
+        run: |
+          timeout 900 pnpm run build:electron-vite --config config/electron-vite-target.config.cts --ignoreConfigWarning \
+            | tee "$RUNNER_TEMP/images-main-build.log"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync, readdirSync } from 'node:fs'
+          import { join } from 'node:path'
+          const root = 'out/main'
+          const output = readdirSync(root, { recursive: true }).filter(file => /\.(?:c|m)?js$/.test(file))
+          assert.ok(output.length > 0, 'The production main target must emit JavaScript')
+          const external = /\b(?:require|import)\s*\(\s*['"]entities(?:\/[^'"]*)?['"]\s*\)|\bfrom\s*['"]entities(?:\/[^'"]*)?['"]/
+          for (const file of output) {
+            assert.doesNotMatch(readFileSync(join(root, file), 'utf8'), external, 'Unexpected runtime entities dependency in ' + file)
+          }
+          console.log('Verified', output.length, 'production main JavaScript files without external entities imports')
+          JS
+
+      - name: Execute the real pre-commit hook on the candidate delta
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name Afloat
+          git config user.email ShuffleMonkey@163.com
+          git reset --soft "$PREVIOUS_SHA"
+          git commit -m 'fix(chat): decode complete HTML image attribute references' \
+            | tee "$RUNNER_TEMP/images-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$PREVIOUS_SHA"
+          git diff --exit-code
+          git diff --cached --exit-code
+          git checkout --detach "$SOURCE_SHA"
+
+      - name: Verify unchanged source after checks
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+
+      - name: Upload regression and gate receipts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: visual-image-entities-60663
+          path: |
+            ${{ runner.temp }}/images-old.json
+            ${{ runner.temp }}/images-old.log
+            ${{ runner.temp }}/images-new.json
+            ${{ runner.temp }}/images-new.log
+            ${{ runner.temp }}/images-check-changed.log
+            ${{ runner.temp }}/images-pre-commit.log
+            ${{ runner.temp }}/images-main-build.log
+          retention-days: 7
+          if-no-files-found: warn
