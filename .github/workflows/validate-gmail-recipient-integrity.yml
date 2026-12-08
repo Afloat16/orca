@@ -1,0 +1,165 @@
+name: Validate Gmail recipient integrity
+
+on:
+  push:
+    branches:
+      - validate/gmail-recipient-integrity-60838-20261208
+
+permissions:
+  contents: read
+
+jobs:
+  gmail:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      SOURCE_SHA: 7c60621426ccb0d7ea0a78613f06b4c3f9bb2c4b
+      SOURCE_TREE: 98a0e0c207f7c1d0f275ff6caf05563e9bf3e3d8
+      PREVIOUS_SHA: 9a3df83c6a8d34fd6f597df0d2f9b0523cf21a14
+      PR_BASE_SHA: 8af07af0336cd23d53afd551b009bdd5d385ae7b
+      ORCA_BACKGROUND_LAUNCH: '1'
+    steps:
+      - name: Checkout exact candidate source
+        uses: actions/checkout@v6
+        with:
+          ref: 7c60621426ccb0d7ea0a78613f06b4c3f9bb2c4b
+          fetch-depth: 3
+          persist-credentials: false
+
+      - name: Verify source identity and exact delta
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$PREVIOUS_SHA"
+          test "$(git rev-parse HEAD^^)" = "$PR_BASE_SHA"
+          git diff --exit-code
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          const files = execFileSync('git', ['diff', '--name-only', process.env.PREVIOUS_SHA, 'HEAD'], { encoding: 'utf8' }).trim().split('\n')
+          assert.deepEqual(files, [
+            'src/cli/specs/google-write.ts',
+            'src/main/google/gmail-mime-display-name.test.ts',
+            'src/main/google/gmail-mime-message.ts'
+          ])
+          JS
+
+      - name: Install the repository toolchain and frozen dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+
+      - name: Install frozen mobile dependencies with repository lifecycle scripts
+        uses: ./.github/actions/install-mobile-dependencies
+
+      - name: Require the unchanged recipient regression to reject the previous source
+        run: |
+          source=src/main/google/gmail-mime-message.ts
+          regression=src/main/google/gmail-mime-display-name.test.ts
+          tests_before="$(git hash-object "$regression")"
+          trap 'git restore --source "$SOURCE_SHA" --worktree "$source"' EXIT
+          git show "$PREVIOUS_SHA:$source" > "$source"
+          set +e
+          timeout 900 pnpm test "$regression" --maxWorkers=2 \
+            --reporter=json --outputFile="$RUNNER_TEMP/gmail-old.json" \
+            > "$RUNNER_TEMP/gmail-old.log" 2>&1
+          status=$?
+          set -e
+          git restore --source "$SOURCE_SHA" --worktree "$source"
+          trap - EXIT
+          cat "$RUNNER_TEMP/gmail-old.log"
+          test "$status" -eq 1
+          test "$(git hash-object "$regression")" = "$tests_before"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'gmail-old.json'), 'utf8'))
+          assert.equal(report.numTotalTests, 8)
+          assert.equal(report.numFailedTests, 1)
+          assert.equal(report.numPassedTests, 7)
+          assert.equal(report.numRuntimeErrorTestSuites ?? 0, 0)
+          const failed = report.testResults.flatMap(result => result.assertionResults).filter(result => result.status === 'failed')
+          assert.equal(failed.length, 1)
+          assert.match(failed[0].fullName, /rejects a recipient list inside one entry before it can lose an address/)
+          assert.match(failed[0].failureMessages.join('\n'), /expected function to throw an error, but it didn't/)
+          console.log('The unchanged MIME recipient invariant rejects the previous source; seven existing display-name controls pass')
+          JS
+          git diff --exit-code
+
+      - name: Verify current MIME recipient and display-name contracts
+        run: |
+          timeout 900 pnpm test src/main/google/gmail-mime-display-name.test.ts --maxWorkers=2 \
+            --reporter=json --outputFile="$RUNNER_TEMP/gmail-new.json" \
+            | tee "$RUNNER_TEMP/gmail-new.log"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'gmail-new.json'), 'utf8'))
+          assert.equal(report.numTotalTests, 8)
+          assert.equal(report.numFailedTests, 0)
+          assert.equal(report.numPassedTests, 8)
+          assert.equal(report.numRuntimeErrorTestSuites ?? 0, 0)
+          console.log('Current MIME recipient and display-name suites: 8 passed')
+          JS
+
+      - name: Run the original changed-code gate for the complete PR delta
+        run: |
+          timeout 900 pnpm check:changed --base="$PR_BASE_SHA" --maxWorkers=2 --timeout=15 \
+            | tee "$RUNNER_TEMP/gmail-check-changed.log"
+
+      - name: Build the production main target
+        env:
+          ORCA_ELECTRON_VITE_TARGET: main
+        run: |
+          timeout 900 pnpm run build:electron-vite --config config/electron-vite-target.config.cts --ignoreConfigWarning \
+            | tee "$RUNNER_TEMP/gmail-main-build.log"
+
+      - name: Execute the real pre-commit hook on the exact candidate delta
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name Afloat
+          git config user.email ShuffleMonkey@163.com
+          git reset --soft "$PREVIOUS_SHA"
+          git commit -m 'fix(gmail): validate complete recipient mailboxes' \
+            | tee "$RUNNER_TEMP/gmail-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$PREVIOUS_SHA"
+          git diff --exit-code
+          git diff --cached --exit-code
+          git checkout --detach "$SOURCE_SHA"
+
+      - name: Verify unchanged source after checks
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+
+      - name: Upload regression and gate receipts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gmail-recipient-integrity-60838
+          path: |
+            ${{ runner.temp }}/gmail-old.json
+            ${{ runner.temp }}/gmail-old.log
+            ${{ runner.temp }}/gmail-new.json
+            ${{ runner.temp }}/gmail-new.log
+            ${{ runner.temp }}/gmail-check-changed.log
+            ${{ runner.temp }}/gmail-main-build.log
+            ${{ runner.temp }}/gmail-pre-commit.log
+          retention-days: 7
+          if-no-files-found: warn
