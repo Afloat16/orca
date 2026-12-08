@@ -102,3 +102,22 @@ describe('visual image reads', () => {
     expect(inlined.html).toMatch(/<img src="data:image\/svg\+xml;charset=utf-8,[^"]+">$/)
   })
 })
+
+// A real 2×3 libavif image with generic HEIF major_brand and avif in compatible_brands.
+it('reads a compatible-brand AVIF without accepting brands outside the file-type box', async () => {
+  const avif = Buffer.from(
+    'AAAAIGZ0eXBtaWYxAAAAAGF2aWZtaWYxbWlhZk1BMUIAAADrbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAAAAAAAOcGl0bQAAAAAAAQAAAB5pbG9jAAAAAEQAAAEAAQAAAAEAAAETAAAAKQAAAChpaW5mAAAAAAABAAAAGmluZmUCAAAAAAEAAGF2MDFDb2xvcgAAAABqaXBycAAAAEtpcGNvAAAAFGlzcGUAAAAAAAAAAgAAAAMAAAAQcGl4aQAAAAADCAgIAAAADGF2MUOBAAwAAAAAE2NvbHJuY2x4AAEADQAGgAAAABdpcG1hAAAAAAAAAAEAAQQBAoMEAAAAMW1kYXQSAAoIGABzRAQ0GhAyGxTHh4ZlAgggnlAAAABIWtlc1jHjDgsiN4ZFuA==',
+    'base64'
+  )
+  await writeFile(join(folder, 'compatible.avif'), avif)
+  const read = await readNativeChatVisualImageFile({ folder, src: 'compatible.avif', store })
+  expect(read).toMatchObject({ ok: true, mimeType: 'image/avif', base64: avif.toString('base64') })
+
+  const unrelated = Buffer.from(avif)
+  unrelated.writeUInt32BE(16, 0)
+  await writeFile(join(folder, 'not-declared.avif'), unrelated)
+  expect(await readNativeChatVisualImageFile({ folder, src: 'not-declared.avif', store })).toEqual({
+    ok: false,
+    error: 'not_an_image'
+  })
+})

@@ -70,7 +70,20 @@ export function detectImageFileExtension(buffer: Uint8Array): ImageFileExtension
   }
   if (startsWithAscii(buffer, 'ftyp', 4) && buffer.length >= 12) {
     const brand = String.fromCharCode(...buffer.subarray(8, 12))
-    return ISO_MEDIA_IMAGE_EXTENSION_BY_BRAND[brand] ?? null
+    const major = ISO_MEDIA_IMAGE_EXTENSION_BY_BRAND[brand] ?? null
+    if (major === 'avif' || major === 'heic') {
+      return major
+    }
+    // A generic HEIF major brand may advertise AV1 in compatible_brands. Only inspect this box:
+    // an "avif" string in the following metadata or image payload is not a format declaration.
+    const boxSize = buffer[0] * 0x1000000 + buffer[1] * 0x10000 + buffer[2] * 0x100 + buffer[3]
+    const end = Math.min(boxSize, buffer.length)
+    for (let offset = 16; offset + 4 <= end; offset += 4) {
+      if (startsWithAscii(buffer, 'avif', offset) || startsWithAscii(buffer, 'avis', offset)) {
+        return 'avif'
+      }
+    }
+    return major
   }
   if (
     startsWith(buffer, [0x49, 0x49, 0x2a, 0x00]) ||
