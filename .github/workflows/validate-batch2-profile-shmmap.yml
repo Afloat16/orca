@@ -1,0 +1,485 @@
+name: Validate profile WAL shared-memory diagnosis
+
+on:
+  push:
+    branches: [validate/batch2-profile-shmmap-20261208]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-profile-shmmap-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  profile:
+    name: shmmap-${{ matrix.case }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include: [{"case":"base","source":"a639e10933c2b4196956d9587117341862c6bc3a","tree":"9134e0bc3bf37883c63212124bdf5d11c27e06f0"},{"case":"fixed","source":"af93ddaf07dff57542bc5f6c799ecdd5b58a9ce0","tree":"e859b70736d1030b44a0ee408b3f061e90e14980"}]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: ${{ matrix.source }}
+      SOURCE_TREE: ${{ matrix.tree }}
+      BASE_SHA: a639e10933c2b4196956d9587117341862c6bc3a
+      EXPECTED_FILES: '["src/cli/runtime/launch.ts","src/cli/specs/serve.ts","src/main/orcad/serve-startup/orcad-exit-code.ts","src/main/orcad/serve-startup/orcad-local-serve-selection.ts","src/main/persistence/profile-state/database/profile-state-database-errors.ts","src/main/persistence/profile-state/database/profile-state-database.ts","src/main/persistence/profile-state/startup/profile-state-authority-bootstrap.ts","src/main/persistence/profile-state/startup/profile-state-live-store-factory.ts","src/main/persistence/profile-state/writer/profile-state-writer-errors.ts","src/shared/remote-runtime/serve-supervisor/orcad-local-serve-selection.ts"]'
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.source }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify source identity
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          if [ "$SOURCE_SHA" != "$BASE_SHA" ]; then
+            test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+            node --input-type=module -e 'import assert from "node:assert/strict"; import {execFileSync} from "node:child_process"; assert.deepEqual(execFileSync("git",["diff","--name-only",process.env.BASE_SHA,"HEAD"],{encoding:"utf8"}).trim().split("\n").sort(),JSON.parse(process.env.EXPECTED_FILES).sort())'
+          fi
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: matrix.case == 'fixed'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Run required changed-code gate
+        if: matrix.case == 'fixed'
+        run: |
+          timeout 1200 pnpm check:changed --base="$BASE_SHA" --maxWorkers=1 --timeout=20 | tee "$RUNNER_TEMP/shmmap-full-gate.log"
+      - name: Execute original candidate pre-commit hook
+        if: matrix.case == 'fixed'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name Afloat16
+          git config user.email 132809511+Afloat16@users.noreply.github.com
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: verify profile shared-memory contribution hook" | tee "$RUNNER_TEMP/shmmap-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Install validation-only real SQLite scenario
+        run: |
+          mkdir -p "$RUNNER_TEMP/sqlite-shmmap-validation"
+          cat > "$RUNNER_TEMP/sqlite-shmmap-validation/sqlite-shmmap-fault.c" <<'SHMMAP_VALIDATION_0'
+          #define _GNU_SOURCE
+          #include <dlfcn.h>
+          #include <errno.h>
+          #include <limits.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <sys/mman.h>
+          #include <sys/types.h>
+          #include <unistd.h>
+          
+          /* Validation only: model an unsupported file-backed mapping at the OS boundary. */
+          static int refuse_shm_mapping(int fd) {
+            const char *root = getenv("ORCA_VALIDATION_SHMMAP_ROOT");
+            if (!root || !*root || fd < 0) return 0;
+            char descriptor[64], path[PATH_MAX + 1];
+            snprintf(descriptor, sizeof(descriptor), "/proc/self/fd/%d", fd);
+            ssize_t count = readlink(descriptor, path, PATH_MAX);
+            if (count < 0) return 0;
+            path[count] = '\0';
+            size_t prefix_length = strlen(root);
+            return strncmp(path, root, prefix_length) == 0 && path[prefix_length] == '/' &&
+                   count >= 4 && strcmp(path + count - 4, "-shm") == 0;
+          }
+          
+          void *mmap(void *address, size_t length, int protection, int flags, int fd, off_t offset) {
+            if (refuse_shm_mapping(fd)) {
+              errno = ENODEV;
+              return MAP_FAILED;
+            }
+            static void *(*real_mmap)(void *, size_t, int, int, int, off_t);
+            if (!real_mmap) real_mmap = dlsym(RTLD_NEXT, "mmap");
+            return real_mmap(address, length, protection, flags, fd, offset);
+          }
+          
+          void *mmap64(void *address, size_t length, int protection, int flags, int fd, off64_t offset) {
+            if (refuse_shm_mapping(fd)) {
+              errno = ENODEV;
+              return MAP_FAILED;
+            }
+            static void *(*real_mmap64)(void *, size_t, int, int, int, off64_t);
+            if (!real_mmap64) real_mmap64 = dlsym(RTLD_NEXT, "mmap64");
+            return real_mmap64(address, length, protection, flags, fd, offset);
+          }
+          SHMMAP_VALIDATION_0
+          cat > "$RUNNER_TEMP/sqlite-shmmap-validation/sqlite-shmmap-entry.ts" <<'SHMMAP_VALIDATION_1'
+          import { strict as assert } from 'node:assert'
+          import { join } from 'node:path'
+          import { mkdirSync } from 'node:fs'
+          import {
+            openProfileStateDatabase,
+            openProfileStateDatabaseReadOnly
+          } from '../../orca-daemon/src/main/persistence/profile-state/database/profile-state-database'
+          import { importProfileStateJson } from '../../orca-daemon/src/main/persistence/profile-state/documents/profile-state-documents'
+          import { bootstrapProfileStateAuthority } from '../../orca-daemon/src/main/persistence/profile-state/startup/profile-state-authority-bootstrap'
+          import { createLiveProfileStateStore } from '../../orca-daemon/src/main/persistence/profile-state/startup/profile-state-live-store-factory'
+          import { resolveOrcadExitCode } from '../../orca-daemon/src/main/orcad/serve-startup/orcad-exit-code'
+          import { selectServeRuntime } from '../../orca-daemon/src/main/orcad/serve-startup/orcad-local-serve-selection'
+          import {
+            encodeProfileStateWriterError,
+            decodeProfileStateWriterError
+          } from '../../orca-daemon/src/main/persistence/profile-state/writer/profile-state-writer-errors'
+          import {
+            formatServeRuntimeSelection,
+            parseServeRuntimeSelection
+          } from '../../orca-daemon/src/shared/remote-runtime/serve-supervisor/orcad-local-serve-selection'
+          
+          const [action, root, expected = 'fixed'] = process.argv.slice(2)
+          assert(root)
+          const options = {
+            userDataPath: root,
+            dataFile: join(root, 'orca-data.json'),
+            databaseFile: join(root, 'profile-state.db'),
+            profileId: 'local-default'
+          }
+          
+          function diagnostic(error: unknown): unknown {
+            if (!(error instanceof Error)) return String(error)
+            return {
+              name: error.name,
+              code: 'code' in error ? error.code : undefined,
+              errcode: 'errcode' in error ? error.errcode : undefined,
+              message: error.message,
+              cause: error.cause === undefined ? undefined : diagnostic(error.cause)
+            }
+          }
+          
+          if (action === 'seed') {
+            mkdirSync(root, { recursive: true })
+            const opened = openProfileStateDatabase(options.databaseFile, options.profileId)
+            try {
+              importProfileStateJson(
+                opened.db,
+                JSON.stringify({ settings: { theme: 'dark' }, sshTargets: [] })
+              )
+              opened.db.pragma('wal_checkpoint(TRUNCATE)')
+              if (expected === 'delete') opened.db.pragma('journal_mode = DELETE')
+              assert.equal(opened.db.pragma('integrity_check', { simple: true }), 'ok')
+              console.log(
+                JSON.stringify({ action, mode: opened.db.pragma('journal_mode', { simple: true }) })
+              )
+            } finally {
+              opened.db.close()
+            }
+          } else if (action === 'read' || action === 'bootstrap' || action === 'live') {
+            let caught: unknown
+            try {
+              if (action === 'read') {
+                openProfileStateDatabaseReadOnly(options.databaseFile, options.profileId).db.close()
+              } else if (action === 'live') {
+                await createLiveProfileStateStore(options, { workerPath: process.env.ORCA_VALIDATION_WRITER })
+              } else {
+                const result = bootstrapProfileStateAuthority(options)
+                if (expected === 'healthy') {
+                  const parsed = result.initialState?.takeParsedState?.()
+                  assert(parsed && typeof parsed === 'object' && 'settings' in parsed)
+                  const settings = parsed.settings
+                  assert(settings && typeof settings === 'object' && 'theme' in settings)
+                  assert.equal(settings.theme, 'dark')
+                }
+                result.authority?.close()
+              }
+            } catch (error) {
+              caught = error
+            }
+            console.log(
+              JSON.stringify({
+                action,
+                error: diagnostic(caught),
+                orcadExitCode: caught ? resolveOrcadExitCode(caught) : undefined
+              })
+            )
+            if (expected === 'healthy') {
+              assert.equal(caught, undefined)
+            } else {
+              assert(caught instanceof Error && 'code' in caught)
+              assert.equal(
+                caught.code,
+                expected === 'fixed'
+                  ? 'wal-shared-memory-unavailable'
+                  : action === 'bootstrap' || action === 'live'
+                    ? 'profile-state-recovery-required'
+                    : 'unreadable'
+              )
+              if (expected === 'fixed') {
+                assert.equal(resolveOrcadExitCode(caught), 78)
+                assert.match(caught.message, /ORCA_USER_DATA_PATH/)
+                assert.match(caught.message, /ORCA_USER_DATA/)
+                const decoded = decodeProfileStateWriterError(encodeProfileStateWriterError(caught))
+                assert.deepEqual(diagnostic(decoded), diagnostic(caught))
+              }
+            }
+          } else if (action === 'select') {
+            const selection = await selectServeRuntime({
+              env: {},
+              platform: 'linux',
+              userDataPath: root,
+              templateDirs: []
+            })
+            console.log(JSON.stringify({ action, selection }))
+            assert.deepEqual(parseServeRuntimeSelection(formatServeRuntimeSelection(selection)), selection)
+            assert.equal(selection.kind, expected === 'fixed' ? 'blocked' : 'electron')
+          } else {
+            throw new Error(`Unknown proof action: ${action}`)
+          }
+          SHMMAP_VALIDATION_1
+          cat > "$RUNNER_TEMP/sqlite-shmmap-validation/sqlite-shmmap-cli.ts" <<'SHMMAP_VALIDATION_2'
+          import { serveOrcaApp } from '../../orca-daemon/src/cli/runtime/launch'
+          
+          try {
+            const exitCode = await serveOrcaApp()
+            console.log(JSON.stringify({ cliExitCode: exitCode }))
+            process.exitCode = exitCode
+          } catch (error) {
+            console.error(error)
+            process.exitCode = 1
+          }
+          SHMMAP_VALIDATION_2
+          cat > "$RUNNER_TEMP/sqlite-shmmap-validation/sqlite-shmmap-build.mjs" <<'SHMMAP_VALIDATION_3'
+          import { mkdirSync, readFileSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
+          import { createRequire } from 'node:module'
+          import { dirname, join, resolve } from 'node:path'
+          import { fileURLToPath, pathToFileURL } from 'node:url'
+          import { spawnSync } from 'node:child_process'
+          
+          const [sourceArg, buildArg, bunPath] = process.argv.slice(2)
+          if (!sourceArg || !buildArg) throw new Error('Pass source root and build directory')
+          const sourceRoot = resolve(sourceArg)
+          const buildRoot = resolve(buildArg)
+          const evidence = dirname(fileURLToPath(import.meta.url))
+          mkdirSync(buildRoot, { recursive: true })
+          if (!existsSync(join(buildRoot, 'node_modules'))) {
+            symlinkSync(join(sourceRoot, 'node_modules'), join(buildRoot, 'node_modules'), 'dir')
+          }
+          for (const [source, output] of [
+            ['sqlite-shmmap-entry.ts', 'proof-entry.ts'],
+            ['sqlite-shmmap-cli.ts', 'cli-entry.ts']
+          ]) {
+            const text = readFileSync(join(evidence, source), 'utf8').replaceAll(
+              '../../orca-daemon/',
+              `${sourceRoot.replaceAll('\\', '/')}/`
+            )
+            writeFileSync(join(buildRoot, output), text)
+          }
+          
+          const entries = [
+            [join(buildRoot, 'proof-entry.ts'), 'proof.mjs', 'esm'],
+            [join(buildRoot, 'cli-entry.ts'), 'cli.mjs', 'esm'],
+            [
+              join(
+                sourceRoot,
+                'src/main/persistence/profile-state/writer/profile-state-writer-worker-entry.ts'
+              ),
+              'writer.cjs',
+              'cjs'
+            ],
+            [
+              join(sourceRoot, 'src/main/orcad/orcad-local-serve-selection-entry.ts'),
+              'app/out/main/orcad/orcad-local-serve-selection-entry.js',
+              'cjs'
+            ]
+          ]
+          const external = ['node-pty/*', 'posthog-node', 'jsonc-parser']
+          const build = bunPath ? undefined : createRequire(join(sourceRoot, 'package.json'))('esbuild').build
+          const repositoryBuild = bunPath
+            ? undefined
+            : await import(
+                pathToFileURL(
+                  join(sourceRoot, 'config/scripts/orcad-distribution/server-bundle/orcad-entry-build.mjs')
+                ).href
+              )
+          for (const [entry, output, format] of entries) {
+            const outfile = join(buildRoot, output)
+            if (bunPath) {
+              const result = spawnSync(
+                resolve(bunPath),
+                [
+                  'build',
+                  entry,
+                  '--target=node',
+                  `--format=${format}`,
+                  '--conditions=orca-source',
+                  ...external.map((name) => `--external=${name}`),
+                  `--outfile=${outfile}`
+                ],
+                { cwd: sourceRoot, stdio: 'inherit' }
+              )
+              if (result.status !== 0) throw new Error(`Bundle failed: ${output}`)
+            } else {
+              await build({
+                ...repositoryBuild.ORCAD_COMMONJS_MODULE_OPTIONS,
+                absWorkingDir: sourceRoot,
+                entryPoints: [entry],
+                outfile,
+                bundle: true,
+                platform: 'node',
+                target: 'node24',
+                format,
+                conditions: ['orca-source'],
+                external: [...repositoryBuild.ORCAD_EXTERNAL_MODULES, 'posthog-node'],
+                plugins: repositoryBuild.ORCAD_BUNDLE_PLUGINS,
+                ...(format === 'esm'
+                  ? {
+                      banner: {
+                        js: "import { createRequire as _proofRequire } from 'node:module'; import { fileURLToPath as _proofPath } from 'node:url'; import { dirname as _proofDir } from 'node:path'; var __orcadModuleUrl = import.meta.url; const require = _proofRequire(import.meta.url); const __filename = _proofPath(import.meta.url); const __dirname = _proofDir(__filename);"
+                      }
+                    }
+                  : {})
+              })
+            }
+          }
+          SHMMAP_VALIDATION_3
+          cat > "$RUNNER_TEMP/sqlite-shmmap-validation/sqlite-shmmap-verify.py" <<'SHMMAP_VALIDATION_4'
+          import argparse
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import shutil
+          import subprocess
+          import tempfile
+          
+          
+          parser = argparse.ArgumentParser()
+          parser.add_argument('--build', type=Path, required=True)
+          parser.add_argument('--fault-library', type=Path, required=True)
+          parser.add_argument('--expect', choices=('base', 'fixed'), required=True)
+          parser.add_argument('--dependencies', type=Path, required=True)
+          args = parser.parse_args()
+          build = args.build.resolve()
+          node = shutil.which('node')
+          assert node
+          root = Path(tempfile.mkdtemp(prefix='orca-shmmap-'))
+          env = {**os.environ, 'ORCA_BACKGROUND_LAUNCH': '1', 'NODE_PATH': str(args.dependencies.resolve())}
+          for key in ('DISPLAY', 'WAYLAND_DISPLAY', 'ORCA_SERVE_RUNTIME', 'LD_PRELOAD',
+                      'ORCA_VALIDATION_SHMMAP_ROOT'):
+              env.pop(key, None)
+          
+          
+          def run(action, profile, expectation=None, fault=False, want_exit=0):
+              child_env = dict(env)
+              if fault:
+                  child_env.update(LD_PRELOAD=str(args.fault_library.resolve()),
+                                   ORCA_VALIDATION_SHMMAP_ROOT=str(profile))
+              child_env['ORCA_VALIDATION_WRITER'] = str(build / 'writer.cjs')
+              command = [node, str(build / 'proof.mjs'), action, str(profile)]
+              if expectation:
+                  command.append(expectation)
+              result = subprocess.run(command, env=child_env, text=True, capture_output=True, timeout=30)
+              print(json.dumps({'action': action, 'expect': expectation, 'fault': fault,
+                                'exit': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}),
+                    flush=True)
+              assert result.returncode == want_exit, result.stderr
+              return result
+          
+          
+          def digest(file):
+              return hashlib.sha256(file.read_bytes()).hexdigest()
+          
+          
+          try:
+              profile = root / 'network-profile'
+              run('seed', profile)
+              original = digest(profile / 'profile-state.db')
+              for action in ('read', 'bootstrap', 'select'):
+                  result = run(action, profile, args.expect, fault=True)
+                  if args.expect == 'base' and action == 'select':
+                      assert json.loads(result.stdout)['selection']['kind'] == 'electron'
+                  else:
+                      assert '5386' in result.stdout
+              if args.expect == 'base':
+                  run('read', profile, 'fixed', fault=True, want_exit=1)
+              cli_env = {**env, 'LD_PRELOAD': str(args.fault_library.resolve()),
+                         'ORCA_VALIDATION_SHMMAP_ROOT': str(profile),
+                         'ORCA_USER_DATA_PATH': str(profile), 'ORCA_APP_EXECUTABLE': node,
+                         'ORCA_SERVE_SUPERVISOR_APP_ROOT': str(build / 'app')}
+              cli = subprocess.run([node, str(build / 'cli.mjs')], env=cli_env,
+                                   text=True, capture_output=True, timeout=30)
+              print(json.dumps({'action': 'actual-cli', 'exit': cli.returncode,
+                                'stdout': cli.stdout, 'stderr': cli.stderr}), flush=True)
+              if args.expect == 'base':
+                  # The selection subprocess really runs under Node. The unpatched CLI then
+                  # tries Electron flags on that executable; no desktop process is used here.
+                  assert cli.returncode == 9
+                  assert 'using Electron serve' in cli.stderr
+                  assert 'bad option: --serve' in cli.stderr
+              else:
+                  assert cli.returncode == 78
+                  assert 'using Electron serve' not in cli.stderr
+                  assert 'SQLITE_IOERR_SHMMAP' in cli.stderr
+                  assert 'ORCA_USER_DATA_PATH' in cli.stderr and 'ORCA_USER_DATA' in cli.stderr
+              assert digest(profile / 'profile-state.db') == original
+              print(json.dumps({'databaseUnchangedAfterRefusal': True, 'sha256': original}), flush=True)
+          
+              copied = root / 'local-copy'
+              shutil.copytree(profile, copied)
+              run('bootstrap', copied, 'healthy')
+              assert digest(copied / 'profile-state.db') == original
+              print(json.dumps({'copiedLocalProfileReadable': True, 'sha256': original}), flush=True)
+          
+              worker_profile = root / 'writer-profile'
+              run('seed', worker_profile, 'delete')
+              worker = run('live', worker_profile, args.expect, fault=True)
+              assert '5386' in worker.stdout and 'Unable to initialize' in worker.stdout
+              run('bootstrap', worker_profile, 'healthy')
+              print(json.dumps({'writerFailurePreservedSavedState': True}), flush=True)
+          
+              corrupt = root / 'actually-corrupt-profile'
+              run('seed', corrupt)
+              (corrupt / 'profile-state.db').write_bytes(b'not a SQLite database')
+              corruption = run('bootstrap', corrupt, 'corrupt')
+              assert 'profile-state-recovery-required' in corruption.stdout
+              assert 'wal-shared-memory-unavailable' not in corruption.stdout
+              print(json.dumps({'actualCorruptionStillRequiresRecovery': True}), flush=True)
+          finally:
+              shutil.rmtree(root)
+          SHMMAP_VALIDATION_4
+      - name: Build real profile, worker and CLI entry points
+        run: |
+          cc -shared -fPIC -Wall -Wextra -Werror -o "$RUNNER_TEMP/sqlite-shmmap-validation/fault.so" "$RUNNER_TEMP/sqlite-shmmap-validation/sqlite-shmmap-fault.c" -ldl
+          node "$RUNNER_TEMP/sqlite-shmmap-validation/sqlite-shmmap-build.mjs" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/sqlite-shmmap-build"
+      - name: Verify actual SQLite failure and startup paths
+        env:
+          SHMMAP_EXPECT: ${{ matrix.case }}
+        run: |
+          python3 "$RUNNER_TEMP/sqlite-shmmap-validation/sqlite-shmmap-verify.py" --build "$RUNNER_TEMP/sqlite-shmmap-build" --fault-library "$RUNNER_TEMP/sqlite-shmmap-validation/fault.so" --expect "$SHMMAP_EXPECT" --dependencies "$GITHUB_WORKSPACE/node_modules" | tee "$RUNNER_TEMP/shmmap-production-proof.log"
+      - name: Verify contribution source remains unchanged
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload exact-source proof
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: profile-shmmap-${{ matrix.case }}-${{ matrix.source }}
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/shmmap-production-proof.log
+            ${{ runner.temp }}/shmmap-full-gate.log
+            ${{ runner.temp }}/shmmap-pre-commit.log
