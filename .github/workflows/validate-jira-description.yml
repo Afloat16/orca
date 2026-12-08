@@ -26,21 +26,21 @@ jobs:
             source: 8af07af0336cd23d53afd551b009bdd5d385ae7b
             tree: fb36dd0063e7a428bed223c60339a685d331bbe9
           - mode: mapped
-            source: 15ad2fcc9cf8cad11c44f5a2dbf3215e63d3197c
-            tree: a359fb251255b12d58a1622ecba01dcf47520763
+            source: 2b51c44760326b3b625534ec40f978a0c6d7fe7f
+            tree: 2f6338195baef21a407fdf7291fe37dd1475b030
     env:
       ORCA_BACKGROUND_LAUNCH: '1'
       SOURCE_SHA: ${{ matrix.source }}
       SOURCE_TREE: ${{ matrix.tree }}
       BASE_SHA: 8af07af0336cd23d53afd551b009bdd5d385ae7b
       VITE_JIRA_DESCRIPTION_EXPECT: ${{ matrix.mode }}
-      EXPECTED_FILES: '["skill-guides/orca-jira.md","src/cli/discovery/command-scoped-flag-help.ts","src/cli/jira/jira-handler-group.ts","src/cli/jira/jira.ts","src/cli/skills/bundled-skill-guides.ts","src/cli/specs/jira.ts","src/main/jira/client.ts","src/main/jira/jira-description-field.ts","src/main/jira/jira-issue-create-metadata.ts","src/main/jira/jira-issue-mapping.ts","src/main/jira/jira-issue-media.ts","src/main/jira/jira-issue-mutations.ts","src/main/jira/jira-issue-read.ts","src/main/jira/site-credential-store.ts","src/main/runtime/construction/lazy-edge-command-bindings.ts","src/main/runtime/integrations/jira/runtime-jira-commands.ts","src/main/runtime/rpc/callers/teammate-method-classes.json","src/main/runtime/rpc/methods/integrations/jira/jira-connection-methods.ts","src/main/runtime/rpc/methods/integrations/jira/jira.ts","src/renderer/src/components/task-page/jira/creation/IssueDialog.tsx","src/renderer/src/components/task-page/jira/creation/task-page-jira-create-fields.ts","src/renderer/src/components/task-page/jira/creation/use-task-page-jira-creation-projects.ts","src/shared/jira/jira-description-field.ts","src/shared/jira/jira-types.ts","src/shared/rpc-contract/jira/jira-params.ts","src/shared/rpc-contract/rpc-params-catalog.generated.ts"]'
+      EXPECTED_FILES: '["skill-guides/orca-jira.md","src/cli/discovery/command-scoped-flag-help.ts","src/cli/jira/jira-handler-group.ts","src/cli/jira/jira.ts","src/cli/skills/bundled-skill-guides.ts","src/cli/specs/jira.ts","src/main/jira/client.ts","src/main/jira/jira-description-field.ts","src/main/jira/jira-issue-create-metadata.ts","src/main/jira/jira-issue-mapping.ts","src/main/jira/jira-issue-media.ts","src/main/jira/jira-issue-mutations.ts","src/main/jira/jira-issue-read.ts","src/main/jira/site-credential-store.ts","src/main/runtime/construction/lazy-edge-command-bindings.ts","src/main/runtime/integrations/jira/runtime-jira-commands.ts","src/main/runtime/rpc/callers/teammate-method-classes.json","src/main/runtime/rpc/methods/integrations/jira/jira-connection-methods.ts","src/main/runtime/rpc/methods/integrations/jira/jira.ts","src/renderer/src/components/task-page/jira/creation/IssueDialog.tsx","src/renderer/src/components/task-page/jira/creation/task-page-jira-create-fields.ts","src/renderer/src/components/task-page/jira/creation/use-task-page-jira-creation-projects.ts","src/shared/jira/jira-description-field.ts","src/shared/jira/jira-types.ts","src/shared/rpc-contract/jira/jira-params.ts","src/shared/rpc-contract/rpc-params-catalog.generated.ts","src/renderer/src/runtime/jira/runtime-jira-connection-status.ts"]'
     steps:
       - name: Checkout exact contribution or baseline
         uses: actions/checkout@v6
         with:
           ref: ${{ matrix.source }}
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - name: Verify source and scope
         run: |
