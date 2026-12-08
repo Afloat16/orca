@@ -1,0 +1,698 @@
+name: Verify Linear search filters
+
+'on':
+  push:
+    branches: [validate/batch2-linear-search-filters-20261208]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-linear-search-filters-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    name: linear-search-filters-${{ matrix.mode }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - mode: base
+            source: 8af07af0336cd23d53afd551b009bdd5d385ae7b
+            tree: fb36dd0063e7a428bed223c60339a685d331bbe9
+          - mode: fixed
+            source: 1fe40906b82fec5fd7611f959e9e9d64a921d96d
+            tree: c229701a4fa9d9a33ee67942111680be1dc8624e
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: ${{ matrix.source }}
+      SOURCE_TREE: ${{ matrix.tree }}
+      BASE_SHA: 8af07af0336cd23d53afd551b009bdd5d385ae7b
+      LINEAR_SEARCH_FILTER_EXPECT: ${{ matrix.mode }}
+      VITE_LINEAR_SEARCH_FILTER_EXPECT: ${{ matrix.mode }}
+      EXPECTED_FILES: '["src/main/ipc/linear/issue-handlers.ts","src/main/linear/issues/linear-issue-lookups.ts","src/main/linear/issues/linear-issue-query-documents.ts","src/main/runtime/integrations/linear/runtime-linear-connection-commands.ts","src/main/runtime/rpc/methods/integrations/linear/linear.ts","src/preload/api/work-items/linear-api.ts","src/preload/api/work-items/linear-bridge.ts","src/renderer/src/components/task-page/linear/issues/task-page-linear-issue-request.ts","src/renderer/src/components/task-page/linear/issues/use-task-page-linear-filter-selection.ts","src/renderer/src/components/task-page/linear/issues/use-task-page-linear-list-effects.ts","src/renderer/src/runtime/linear/runtime-linear-client.ts","src/renderer/src/store/slices/linear/linear-cache.ts","src/renderer/src/store/slices/linear/linear-issue-cache-actions.ts","src/renderer/src/store/slices/linear/linear-issue-list-actions.ts","src/renderer/src/store/slices/linear/linear-slice-contract.ts","src/shared/rpc-contract/linear/linear-params.ts","src/shared/work-items/task-source-runtime-capabilities.ts"]'
+    steps:
+      - name: Checkout exact candidate or baseline
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.source }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify exact source identity and contribution scope
+        run: |
+          printf 'LINEAR_SEARCH_FILTER_OUTPUT=%s/linear-search-filters\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git diff --exit-code
+          git diff --cached --exit-code
+          node --input-type=module <<'VERIFY_SOURCE'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          const actual = execFileSync('git', ['diff', '--name-only', process.env.BASE_SHA, 'HEAD'], { encoding: 'utf8' }).trim().split('\n').filter(Boolean).sort()
+          const expected = process.env.SOURCE_SHA === process.env.BASE_SHA ? [] : JSON.parse(process.env.EXPECTED_FILES).sort()
+          assert.deepEqual(actual, expected)
+          VERIFY_SOURCE
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: matrix.mode == 'fixed'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Run the required candidate gate
+        if: matrix.mode == 'fixed'
+        run: |
+          timeout 1200 pnpm check:changed --base="$BASE_SHA" --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/linear-search-filters-changed-gate.log"
+      - name: Execute the original pre-commit hook
+        if: matrix.mode == 'fixed'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name Afloat16
+          git config user.email 132809511+Afloat16@users.noreply.github.com
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: verify Linear search filter contribution hook" | tee "$RUNNER_TEMP/linear-search-filters-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git diff --exit-code
+          git diff --cached --exit-code
+          git checkout --detach "$SOURCE_SHA"
+      - name: Prepare external production and renderer controls
+        run: |
+          mkdir -p "$LINEAR_SEARCH_FILTER_OUTPUT"
+          test ! -e config/review-linear-search-filters.production.ts
+          test ! -e config/review-linear-search-filters.runtime.ts
+          cat > config/review-linear-search-filters.production.ts <<'LINEAR_SEARCH_PRODUCTION'
+          import assert, { AssertionError } from 'node:assert/strict'
+          import { createHash } from 'node:crypto'
+          import { mkdir, writeFile } from 'node:fs/promises'
+          import { mock } from 'bun:test'
+          import { join } from 'node:path'
+
+          const root = process.env.ORCA_SEARCH_FILTER_SOURCE_ROOT ?? process.cwd()
+          const mode = process.env.LINEAR_SEARCH_FILTER_EXPECT
+          assert.ok(mode === 'base' || mode === 'fixed')
+          const output = process.env.LINEAR_SEARCH_FILTER_OUTPUT
+          assert.ok(output)
+          await mkdir(output, { recursive: true })
+          const accountPath = join(root, 'src/main/linear/accounts/linear-account-client.ts')
+          const account = await import(accountPath)
+          const workspace = {
+            id: 'workspace-fixture', organizationId: 'org-fixture', organizationName: 'Fixture',
+            displayName: 'Owner', email: 'owner@example.test'
+          }
+          const chosen = {
+            stateIds: ['in-progress'], priorities: [1],
+            assignee: { kind: 'user', id: 'alice' }, labelIds: ['bug']
+          }
+          const expectedProviderFilter = {
+            state: { id: { in: ['in-progress'] } }, priority: { in: [1] },
+            assignee: { id: { eq: 'alice' } }, labels: { some: { id: { in: ['bug'] } } }
+          }
+          function issue(id: string, title: string) {
+            return {
+              id, identifier: `ENG-${id}`, title, url: `https://linear.app/fixture/issue/ENG-${id}`,
+              priority: 1, updatedAt: '2026-12-08T10:00:00.000Z',
+              state: { id: 'in-progress', name: 'In Progress', type: 'started', color: '#000000' },
+              team: { id: 'eng', key: 'ENG', name: 'Engineering' },
+              assignee: { id: 'alice', displayName: 'Alice' },
+              labels: { nodes: [{ id: 'bug', name: 'Bug' }] }
+            }
+          }
+          const target = issue('61', 'Crash on login')
+          const unrelated = Array.from({ length: 60 }, (_, index) => ({
+            ...issue(String(index + 1), `Crash report ${index + 1}`),
+            priority: 4, state: { id: 'done', name: 'Done', type: 'completed', color: '#000000' },
+            assignee: { id: 'bob', displayName: 'Bob' }, labels: { nodes: [] }
+          }))
+          let lastRequest: unknown
+          let clientReads = 0
+          mock.module(accountPath, () => ({
+            ...account,
+            getClients: async (scope?: string) => {
+              clientReads++
+              assert.ok(scope === workspace.id || scope === 'all' || scope === undefined)
+              return [{ workspace, credential: { apiKey: 'fixture-key' }, client: { client: {
+                rawRequest: async (document: string, variables: { term: string; first: number; filter?: unknown }) => {
+                  assert.equal(variables.term, 'crash')
+                  assert.ok(document.includes('OrcaLinearIssueSearch'))
+                  const filter = /searchIssues\([^)]*filter:\s*\$filter/s.test(document) ? variables.filter : undefined
+                  lastRequest = { ...variables, filter }
+                  let rows = [...unrelated, target]
+                  if (filter) {
+                    if (JSON.stringify(filter) === JSON.stringify(expectedProviderFilter)) rows = [target]
+                    else if (JSON.stringify(filter) === JSON.stringify({ assignee: { null: true } })) rows = []
+                    else throw new Error(`Unexpected fixture filter: ${JSON.stringify(filter)}`)
+                  }
+                  return { data: { searchIssues: { nodes: rows.slice(0, variables.first) } } }
+                }
+              } } }]
+            }
+          }))
+
+          const { RuntimeLinearCommands } = await import(join(root, 'src/main/runtime/integrations/linear/runtime-linear-connection-commands.ts'))
+          const { SearchIssues } = await import(join(root, 'src/shared/rpc-contract/linear/linear-params.ts'))
+          const request = await import(join(root, 'src/renderer/src/components/task-page/linear/issues/task-page-linear-issue-request.ts'))
+          const unused = (): never => { throw new Error('A search must not read a worktree or launch an agent') }
+          const commands = new RuntimeLinearCommands({
+            runtimeAvailable: () => true, showTerminal: unused, resolveWorkspaceSelector: unused,
+            listResolvedWorktrees: unused, setWorktreeMeta: unused, emitClientEvent: unused
+          })
+          const search = async (attributeFilter?: unknown, scope: string = workspace.id) => {
+            const parsed = SearchIssues.parse({ query: 'crash', limit: 50, workspaceId: scope, attributeFilter })
+            return commands.linearSearchIssues(parsed.query, parsed.limit, parsed.workspaceId, parsed.attributeFilter)
+          }
+          const fixture = { workspace, chosen, unrelated, target }
+          const fixtureSha256 = createHash('sha256').update(JSON.stringify(fixture)).digest('hex')
+          await writeFile(join(output, 'provider-fixture.json'), JSON.stringify(fixture, null, 2) + '\n')
+          const results: { name: string; outcome: string }[] = []
+          function regression(name: string, actual: unknown, baseline: unknown, fixed: unknown): void {
+            if (mode === 'base') {
+              assert.deepEqual(actual, baseline, `${name}: baseline behavior changed`)
+              assert.throws(() => assert.deepEqual(actual, fixed), AssertionError)
+              results.push({ name, outcome: 'expected-regression-failure' })
+              console.log('EXPECTED_BASELINE_FAILURE', name)
+            } else {
+              assert.deepEqual(actual, fixed, name)
+              results.push({ name, outcome: 'pass' })
+              console.log('PASS', name)
+            }
+          }
+
+          const firstFiftyIds = Array.from({ length: 50 }, (_, index) => String(index + 1))
+          const readArgs = request.buildLinearIssueListReadArgs({ filter: 'all', limit: 50, attributeFilter: chosen, searchActive: true })
+          const selectedRows = await search(readArgs.attributeFilter)
+          const sentFilter = lastRequest?.filter ?? null
+          regression('Tasks conditions reach the provider before the existing search limit',
+            { ids: selectedRows.map((row: { id: string }) => row.id), providerFilter: sentFilter },
+            { ids: firstFiftyIds, providerFilter: null },
+            { ids: ['61'], providerFilter: expectedProviderFilter })
+          await writeFile(join(output, 'selected-search.json'), JSON.stringify({ request: lastRequest, issues: selectedRows }, null, 2) + '\n')
+
+          const common = { workspaceId: workspace.id, limit: 50, searchQuery: 'crash' }
+          const current = request.buildLinearIssueListRequestSignature({ ...common, attributeFilter: chosen })
+          const otherPriority = request.buildLinearIssueListRequestSignature({ ...common, attributeFilter: { ...chosen, priorities: [4] } })
+          const unfiltered = request.buildLinearIssueListRequestSignature({ ...common, attributeFilter: { stateIds: [], priorities: [], assignee: null, labelIds: [] } })
+          regression('different selected conditions have independent visible request identities',
+            { differentPriority: current !== otherPriority, differentFromUnfiltered: current !== unfiltered },
+            { differentPriority: false, differentFromUnfiltered: false },
+            { differentPriority: true, differentFromUnfiltered: true })
+
+          const unassigned = await search({ stateIds: [], priorities: [], assignee: { kind: 'unassigned' }, labelIds: [] })
+          regression('unassigned conditions exclude assigned matches at the provider', unassigned.length, 50, 0)
+
+          const cleared = await search({ stateIds: [], priorities: [], assignee: null, labelIds: [] })
+          assert.deepEqual(cleared.map((row: { id: string }) => row.id), firstFiftyIds)
+          assert.equal(lastRequest?.filter, undefined)
+          results.push({ name: 'clearing conditions retains relevance order and the original 50-result bound', outcome: 'pass' })
+          console.log('PASS clearing conditions retains relevance order and the original 50-result bound')
+
+          regression('the shared RPC schema rejects malformed conditions',
+            SearchIssues.safeParse({ query: 'crash', workspaceId: workspace.id, attributeFilter: { ...chosen, priorities: [5] } }).success,
+            true, false)
+
+          const readsBefore = clientReads
+          let refused = false
+          let returned = 0
+          try {
+            returned = (await search(chosen, 'all')).length
+          } catch (error) {
+            assert.ok(error instanceof Error)
+            assert.equal(error.message, 'Linear search filters require a concrete workspace.')
+            refused = true
+          }
+          regression('nonempty workspace facets cannot fan out into all workspaces',
+            { refused, providerClientReads: clientReads - readsBefore, returned },
+            { refused: false, providerClientReads: 1, returned: 50 },
+            { refused: true, providerClientReads: 0, returned: 0 })
+
+          const evidence = {
+            mode, sourceSha: process.env.SOURCE_SHA ?? null, sourceTree: process.env.SOURCE_TREE ?? null,
+            fixtureSha256, results,
+            boundary: 'Fixture account/SDK transport; actual Tasks request builder, RPC parameter parser, runtime command, GraphQL search/mapper and visible request signatures. No live provider call.'
+          }
+          await writeFile(join(output, 'production-controls.json'), JSON.stringify(evidence, null, 2) + '\n')
+          console.log('STRICT_PRODUCTION_RESULT', JSON.stringify(evidence))
+          LINEAR_SEARCH_PRODUCTION
+          cat > config/review-linear-search-filters.runtime.ts <<'LINEAR_SEARCH_RUNTIME'
+          import assert, { AssertionError } from 'node:assert/strict'
+          import { mkdir, writeFile } from 'node:fs/promises'
+          import { mock } from 'bun:test'
+          import { join } from 'node:path'
+
+          const root = process.env.ORCA_SEARCH_FILTER_SOURCE_ROOT ?? process.cwd()
+          const mode = process.env.LINEAR_SEARCH_FILTER_EXPECT
+          assert.ok(mode === 'base' || mode === 'fixed')
+          const output = process.env.LINEAR_SEARCH_FILTER_OUTPUT
+          assert.ok(output)
+          await mkdir(output, { recursive: true })
+          let supports = false
+          const probes: string[] = []
+          const remoteCalls: { method: string; payload: unknown }[] = []
+          const localCalls: unknown[] = []
+          mock.module(join(root, 'src/renderer/src/runtime/rpc/calls/runtime-rpc-call.ts'), () => ({
+            callRuntimeRpc: async (_target: unknown, method: string, payload: unknown) => {
+              remoteCalls.push({ method, payload }); return []
+            }
+          }))
+          mock.module(join(root, 'src/renderer/src/runtime/rpc/compatibility/runtime-capability-proof.ts'), () => ({
+            runtimeEnvironmentSupportsCapability: async (_id: string, capability: string) => {
+              probes.push(capability); return supports
+            }
+          }))
+          mock.module('@/runtime/hosts/selection/default-creation-host', () => ({ rowLessSourceTarget: () => ({ kind: 'local' }) }))
+          mock.module('@/runtime/rpc/calls/runtime-rpc-result', () => ({ RuntimeRpcCallError: class extends Error {} }))
+          globalThis.window = { api: { linear: { searchIssues: async (payload: unknown) => { localCalls.push(payload); return [] } } } }
+          const client = await import(join(root, 'src/renderer/src/runtime/linear/runtime-linear-client.ts'))
+          const cache = await import(join(root, 'src/renderer/src/store/slices/linear/linear-cache.ts'))
+          const remote = { kind: 'environment', environmentId: 'fixture-peer' }
+          const filter = { stateIds: ['started', 'backlog'], priorities: [1], assignee: null, labelIds: ['bug'] }
+          const canonicalFilter = { ...filter, stateIds: ['backlog', 'started'] }
+          const empty = { stateIds: [], priorities: [], assignee: null, labelIds: [] }
+          const results: { name: string; outcome: string }[] = []
+          function regression(name: string, actual: unknown, baseline: unknown, fixed: unknown): void {
+            if (mode === 'base') {
+              assert.deepEqual(actual, baseline, `${name}: baseline behavior changed`)
+              assert.throws(() => assert.deepEqual(actual, fixed), AssertionError)
+              results.push({ name, outcome: 'expected-regression-failure' })
+              console.log('EXPECTED_BASELINE_FAILURE', name)
+            } else {
+              assert.deepEqual(actual, fixed, name)
+              results.push({ name, outcome: 'pass' })
+              console.log('PASS', name)
+            }
+          }
+
+          let refused = false
+          try {
+            await client.linearSearchIssuesForTarget(remote, 'crash', 50, 'workspace', filter)
+          } catch (error) {
+            assert.ok(error instanceof client.LinearIssueAttributeFilterUnsupportedError)
+            refused = true
+          }
+          regression('old remote runtime cannot silently accept a filtered search',
+            { refused, searches: remoteCalls.length, probes },
+            { refused: false, searches: 1, probes: [] },
+            { refused: true, searches: 0, probes: ['linear.issue-search-filter.v1'] })
+
+          const probeCount = probes.length
+          await client.linearSearchIssuesForTarget(remote, 'crash', 50, 'workspace', empty)
+          assert.equal(probes.length, probeCount)
+          const legacyPayload = { query: 'crash', limit: 50, workspaceId: 'workspace' }
+          assert.deepEqual(remoteCalls.at(-1), { method: 'linear.searchIssues', payload: legacyPayload })
+          results.push({ name: 'unfiltered searches keep the old payload and add no capability probe', outcome: 'pass' })
+          console.log('PASS unfiltered searches keep the old payload and add no capability probe')
+
+          supports = true
+          await client.linearSearchIssuesForTarget(remote, 'crash', 50, 'workspace', filter)
+          regression('capable remote runtime receives canonical conditions', remoteCalls.at(-1),
+            { method: 'linear.searchIssues', payload: legacyPayload },
+            { method: 'linear.searchIssues', payload: { ...legacyPayload, attributeFilter: canonicalFilter } })
+
+          await client.linearSearchIssuesForTarget({ kind: 'local' }, 'crash', 50, 'workspace', filter)
+          regression('local IPC receives equivalent canonical conditions', localCalls.at(-1),
+            legacyPayload, { ...legacyPayload, attributeFilter: canonicalFilter })
+
+          const selected = cache.linearSearchCacheKey('workspace', 'crash', 50, filter)
+          assert.equal(selected, cache.linearSearchCacheKey('workspace', 'crash', 50, canonicalFilter))
+          assert.notEqual(selected, cache.linearSearchCacheKey('another-workspace', 'crash', 50, filter))
+          assert.equal(cache.linearSearchCacheKey('workspace', 'crash', 50, empty), 'workspace::search::crash::50')
+          regression('cache and in-flight identity include the selected conditions',
+            {
+              differentFromUnfiltered: selected !== cache.linearSearchCacheKey('workspace', 'crash', 50),
+              differentPriority: selected !== cache.linearSearchCacheKey('workspace', 'crash', 50, { ...filter, priorities: [4] })
+            },
+            { differentFromUnfiltered: false, differentPriority: false },
+            { differentFromUnfiltered: true, differentPriority: true })
+
+          const evidence = {
+            mode, sourceSha: process.env.SOURCE_SHA ?? null, sourceTree: process.env.SOURCE_TREE ?? null,
+            results,
+            boundary: 'Fixture capability RPC, search transport, local IPC and unused host-target helper; actual renderer search dispatch and cache-key construction. Not a full authenticated dispatcher or desktop session.'
+          }
+          await writeFile(join(output, 'runtime-controls.json'), JSON.stringify(evidence, null, 2) + '\n')
+          console.log('STRICT_RUNTIME_RESULT', JSON.stringify(evidence))
+          LINEAR_SEARCH_RUNTIME
+      - name: Run strict baseline or fixed production controls
+        run: |
+          timeout 90 pnpm exec bun --conditions=orca-source config/review-linear-search-filters.production.ts | tee "$LINEAR_SEARCH_FILTER_OUTPUT/production.log"
+          timeout 90 pnpm exec bun --conditions=orca-source config/review-linear-search-filters.runtime.ts | tee "$LINEAR_SEARCH_FILTER_OUTPUT/runtime.log"
+          node --input-type=module <<'VERIFY_CONTROLS'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          for (const [part, count, expectedBaselineFailures] of [['production', 6, 5], ['runtime', 5, 4]]) {
+            const proof = JSON.parse(readFileSync(join(process.env.LINEAR_SEARCH_FILTER_OUTPUT, `${part}-controls.json`), 'utf8'))
+            assert.equal(proof.mode, process.env.LINEAR_SEARCH_FILTER_EXPECT)
+            assert.equal(proof.sourceSha, process.env.SOURCE_SHA)
+            assert.equal(proof.sourceTree, process.env.SOURCE_TREE)
+            assert.equal(proof.results.length, count)
+            assert.equal(proof.results.filter(row => row.outcome === 'expected-regression-failure').length, process.env.LINEAR_SEARCH_FILTER_EXPECT === 'base' ? expectedBaselineFailures : 0)
+            assert.ok(proof.results.every(row => row.outcome === 'pass' || row.outcome === 'expected-regression-failure'))
+            if (part === 'production') assert.equal(proof.fixtureSha256, '7c0d1c757ac10ac15ef95de06c060822a3f20ccdd677502d6390a2a8f19b215d')
+          }
+          VERIFY_CONTROLS
+      - name: Add only the external actual-component fixture
+        run: |
+          test ! -e src/renderer/src/components/task-page/linear/ReviewSearchFilters.fixture.tsx
+          cat > src/renderer/src/components/task-page/linear/ReviewSearchFilters.fixture.tsx <<'ACTUAL_LINEAR_FIXTURE'
+          // External review fixture. It renders the production Filters component and the changed selection hook.
+          // Provider metadata is seeded; this is not a running desktop session or a live Linear account.
+          import { useRef, useState } from 'react'
+          import { defineFixture } from '@/component-fixtures/component-fixture'
+          import { TaskPageLinearFilters } from '@/components/task-page/linear/Filters'
+          import { useTaskPageLinearFilterSelection } from '@/components/task-page/linear/issues/use-task-page-linear-filter-selection'
+          import { getSourceOptions } from '@/components/task-page/task-page-localized-options'
+          import { useAppStore } from '@/store/index'
+          import { clearLinearMetadataCache } from '@/lib/work-items/linear/useIssueMetadata'
+          
+          const workspace = {
+            id: 'workspace-fixture',
+            organizationId: 'org-fixture',
+            organizationName: 'Fixture workspace',
+            displayName: 'Owner',
+            email: 'owner@example.test'
+          }
+          const team = {
+            id: 'eng',
+            key: 'ENG',
+            name: 'Engineering',
+            workspaceId: workspace.id,
+            workspaceName: workspace.organizationName,
+            url: 'https://linear.app/fixture/team/ENG'
+          }
+          const teams = [team]
+          const selectedTeams = new Set(['eng'])
+          const selected = {
+            stateIds: ['in-progress'],
+            priorities: [1],
+            assignee: { kind: 'user', id: 'alice' },
+            labelIds: ['bug']
+          }
+          const empty = { stateIds: [], priorities: [], assignee: null, labelIds: [] }
+          const noop = () => {}
+          const unsupported = () => { throw new Error('This review fixture must not mutate a provider') }
+          const metadataCalls = []
+          
+          function SearchFiltersReview() {
+            const settings = useAppStore((state) => state.settings)
+            const [filters, setFilters] = useState({ [workspace.id]: selected })
+            const [query, setQuery] = useState('crash')
+            const [applied, setApplied] = useState('crash')
+            const primaryTeam = useRef(null)
+            const manualSource = useRef(false)
+            const fields = {
+              settings,
+              taskSource: 'linear',
+              visibleSourceOptions: getSourceOptions(),
+              taskSourceAvailabilityNoticeByProvider: {},
+              taskSourceAvailabilityNotice: null,
+              taskSourceContextSummary: { label: 'Fixture workspace', title: 'Fixture workspace / Engineering' },
+              taskSourceRepoContexts: [],
+              accountBackedTaskSourceHostId: 'local',
+              taskSourceManuallyChangedRef: manualSource,
+              closeTaskPage: noop,
+              openTaskPage: unsupported,
+              updateSettings: unsupported,
+              setTaskResumeState: noop,
+              jiraConnected: false,
+              linearConnected: true,
+              linearWorkspaces: [workspace],
+              selectedLinearWorkspaceId: workspace.id,
+              linearMode: 'issues',
+              linearModeOptions: [{ id: 'issues', label: 'Issues' }, { id: 'in-orca', label: 'Has Workspace' }],
+              selectLinearMode: noop,
+              linearTaskSourceContext: { kind: 'local' },
+              linearLoading: false,
+              linearSearchInput: query,
+              setLinearSearchInput: setQuery,
+              appliedLinearSearch: applied,
+              setAppliedLinearSearch: setApplied,
+              setLinearRefreshNonce: noop,
+              linearAttributeFilterWorkspaceId: workspace.id,
+              linearAttributeFilter: filters[workspace.id] ?? empty,
+              setLinearIssueFiltersByWorkspaceId: setFilters,
+              setLinearIssueLimit: noop,
+              setLinearIssuePage: noop,
+              setLinearIssueLoadingTargetPage: noop,
+              linearPrimaryTeamRef: primaryTeam,
+              activeLinearIssueContextLabel: null,
+              availableTeams: teams,
+              linearTeamOptions: teams,
+              linearTeamSelection: selectedTeams,
+              defaultLinearTeamSelection: ['eng'],
+              selectedLinearTeamForExternalLink: team,
+              handleLinearWorkspaceChange: noop,
+              handleLinearTeamSelectionChange: noop,
+              handleLinearScopeOpen: noop,
+              setLinearConnectOpen: unsupported,
+              selectedLinearProject: null,
+              linearProjectSearchInput: '',
+              linearProjectsLoading: false,
+              linearProjectDetailLoading: false,
+              linearCustomViewsLoading: false,
+              linearCustomViewContentsLoading: false,
+              setNewLinearIssueOpen: unsupported
+            }
+            const model = useTaskPageLinearFilterSelection(fields)
+            return (
+              <div className="h-[280px] bg-background text-foreground">
+                <div className="border-b border-border px-5 py-3 text-xs text-muted-foreground">
+                  Actual Tasks component fixture · Seeded Linear metadata · Search: crash
+                </div>
+                <TaskPageLinearFilters model={model} />
+              </div>
+            )
+          }
+          
+          function seedMetadata() {
+            clearLinearMetadataCache()
+            metadataCalls.length = 0
+            const readMetadata = (kind, args, rows) => {
+              metadataCalls.push({ kind, args })
+              if (args.teamId !== team.id || args.workspaceId !== workspace.id) {
+                throw new Error(`Unexpected ${kind} metadata scope: ${JSON.stringify(args)}`)
+              }
+              return Promise.resolve(rows)
+            }
+            // The default web namespace is a callable Proxy whose get trap ignores assigned members.
+            // Replace the namespace, as the repository's SmartWorkspaceNameField fixture does.
+            window.api = {
+              ...window.api,
+              linear: {
+                ...window.api.linear,
+                teamStates: (args) => readMetadata('states', args, [
+                  { id: 'in-progress', name: 'In Progress', type: 'started', color: '#4f46e5', position: 1 }
+                ]),
+                teamMembers: (args) => readMetadata('members', args, [{ id: 'alice', displayName: 'Alice' }]),
+                teamLabels: (args) => readMetadata('labels', args, [{ id: 'bug', name: 'Bug', color: '#dc2626' }])
+              }
+            }
+          }
+          
+          async function verifyRenderedSelection(frame) {
+            const fixed = import.meta.env.VITE_LINEAR_SEARCH_FILTER_EXPECT === 'fixed'
+            const query = frame.querySelector('input[aria-label="Search Linear issues"]')
+            if (!query || query.value !== 'crash') throw new Error('The actual search input did not retain the query')
+            const readPills = () => [...frame.querySelectorAll('button[aria-label^="Remove "][aria-label$=" filter"]')]
+            const expectedLabels = ['In Progress', 'Urgent', 'Alice', 'Bug']
+            for (let attempt = 0; attempt < 120; attempt++) {
+              if (!fixed || (readPills().length === 4 && expectedLabels.every(label => frame.textContent.includes(label)))) break
+              await new Promise(resolve => requestAnimationFrame(resolve))
+            }
+            const count = readPills().length
+            if (count !== (fixed ? 4 : 0)) throw new Error(`Unexpected selected-filter pill count: ${count}`)
+            if (fixed) {
+              for (const kind of ['states', 'members', 'labels']) {
+                if (!metadataCalls.some(call => call.kind === kind)) throw new Error(`The actual component did not request ${kind} metadata`)
+              }
+              for (const label of expectedLabels) {
+                if (!frame.textContent.includes(label)) throw new Error(`Missing selected filter label: ${label}; rendered=${frame.textContent}; metadata=${JSON.stringify(metadataCalls)}`)
+              }
+            } else if (metadataCalls.length !== 0) {
+              throw new Error(`The baseline unexpectedly requested hidden facet metadata: ${JSON.stringify(metadataCalls)}`)
+            }
+          }
+          
+          export const searching = defineFixture({
+            width: 1140,
+            setup: seedMetadata,
+            render: () => <SearchFiltersReview />,
+            interact: verifyRenderedSelection
+          })
+          ACTUAL_LINEAR_FIXTURE
+      - name: Select a working headless fixture browser
+        run: |
+          found=false
+          for candidate in google-chrome chromium chromium-browser; do
+            if browser_path="$(command -v "$candidate")" && "$browser_path" --version; then
+              printf 'ORCA_FIXTURES_BROWSER=%s\n' "$browser_path" >> "$GITHUB_ENV"
+              found=true
+              break
+            fi
+          done
+          if [ "$found" != true ]; then
+            pnpm exec playwright install chromium-headless-shell
+          fi
+      - name: Record exact fixture resource failures without changing failure policy
+        run: |
+          printf 'ORCA_FIXTURE_REQUEST_LOG=%s/fixture-network-errors.jsonl\n' "$LINEAR_SEARCH_FILTER_OUTPUT" >> "$GITHUB_ENV"
+          python3 - <<'FIXTURE_DIAGNOSTICS'
+          """Validation-only telemetry; preserve the official fixture runner's failure handling."""
+          import os
+          from pathlib import Path
+          
+          runner = Path('config/scripts/component-fixtures/fixture-page-runner.mjs')
+          output = Path(os.environ['LINEAR_SEARCH_FILTER_OUTPUT'])
+          output.mkdir(parents=True, exist_ok=True)
+          original = runner.read_text()
+          backup = output / 'fixture-page-runner.original.mjs'
+          if backup.exists():
+              raise RuntimeError('Fixture runner was already instrumented')
+          backup.write_text(original)
+          anchor = '    const worker = { page, revision: -1, pageErrors: [] }\n'
+          if original.count(anchor) != 1:
+              raise RuntimeError('Unexpected official fixture runner source')
+          listeners = '''    const recordDiagnostic = (event) => {
+                appendFileSync(process.env.ORCA_FIXTURE_REQUEST_LOG, JSON.stringify(event) + '\\n')
+              }
+              page.on('response', (response) => {
+                if (response.status() >= 400) {
+                  recordDiagnostic({
+                    kind: 'http-error', url: response.url(), status: response.status(),
+                    method: response.request().method(), resourceType: response.request().resourceType()
+                  })
+                }
+              })
+              page.on('requestfailed', (request) => recordDiagnostic({
+                kind: 'request-failed', url: request.url(), method: request.method(),
+                resourceType: request.resourceType(), failure: request.failure()
+              }))
+              page.on('console', (message) => {
+                if (message.type() === 'error') {
+                  recordDiagnostic({ kind: 'console-error', text: message.text(), location: message.location() })
+                }
+              })
+              page.on('pageerror', (error) => recordDiagnostic({ kind: 'page-error', message: error.message }))
+          '''
+          instrumented = "import { appendFileSync } from 'node:fs'\n" + original.replace(anchor, anchor + listeners)
+          # Keep the official failure branch and error collection byte-for-byte intact.
+          for required in [
+              "worker.pageErrors.push(message.text())",
+              "return { id, theme, error: failure, pageErrors }",
+              "return { id, theme, path, ms: Math.round(performance.now() - startedAt), pageErrors }"
+          ]:
+              if original.count(required) != 1 or instrumented.count(required) != 1:
+                  raise RuntimeError('The official failure handling changed')
+          runner.write_text(instrumented)
+          
+          # CI 48132376144 recorded the exact failed URL: /favicon.ico. The fixture HTML
+          # has no icon declaration, so installed Chrome requests a nonexistent default.
+          # Declare an empty inline SVG for this validation entry only; do not intercept
+          # requests or suppress the official console/page-error policy.
+          entry = Path('src/renderer/fixtures.html')
+          html = entry.read_text()
+          html_backup = output / 'fixtures.original.html'
+          if html_backup.exists() or html.count('    <title>Orca Component Fixtures</title>') != 1:
+              raise RuntimeError('Unexpected official fixture HTML or repeated preparation')
+          html_backup.write_text(html)
+          icon = '    <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%2F%3E" />\n'
+          entry.write_text(html.replace('    <title>Orca Component Fixtures</title>', icon + '    <title>Orca Component Fixtures</title>'))
+          FIXTURE_DIAGNOSTICS
+      - name: Verify actual controls and capture both themes
+        run: |
+          timeout 300 pnpm fixtures:shot task-page/linear/ReviewSearchFilters:searching --theme both --out "$LINEAR_SEARCH_FILTER_OUTPUT/visual" --json | tee "$LINEAR_SEARCH_FILTER_OUTPUT/fixtures.json"
+          python3 - <<'CAPTURE_RECEIPTS'
+          import base64, hashlib, json, os, pathlib, struct
+          output = pathlib.Path(os.environ['LINEAR_SEARCH_FILTER_OUTPUT'])
+          files = sorted((output / 'visual').glob('*.png'))
+          if len(files) != 2:
+              raise RuntimeError(f'Expected 2 actual-component captures, got {len(files)}')
+          receipts = []
+          for path in files:
+              data = path.read_bytes()
+              if data[:8] != b'\x89PNG\r\n\x1a\n':
+                  raise RuntimeError('Capture is not a PNG')
+              width, height = struct.unpack('>II', data[16:24])
+              receipts.append({'name': path.name, 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest(), 'width': width, 'height': height})
+              encoded = base64.b64encode(data).decode()
+              print('SEARCH_FILTERS_PNG_BEGIN ' + os.environ['LINEAR_SEARCH_FILTER_EXPECT'] + ' ' + path.name)
+              for offset in range(0, len(encoded), 4096):
+                  print('SEARCH_FILTERS_PNG_DATA ' + encoded[offset:offset+4096])
+              print('SEARCH_FILTERS_PNG_END ' + path.name)
+          metadata = {
+              'label': 'Actual Tasks component fixture / seeded Linear metadata; not a complete desktop session or live Linear account',
+              'mode': os.environ['LINEAR_SEARCH_FILTER_EXPECT'],
+              'sourceSha': os.environ['SOURCE_SHA'], 'sourceTree': os.environ['SOURCE_TREE'],
+              'providerFixtureSha256': '7c0d1c757ac10ac15ef95de06c060822a3f20ccdd677502d6390a2a8f19b215d',
+              'fixture': 'TaskPageLinearFilters with production useTaskPageLinearFilterSelection',
+              'frame': {'width': 1140, 'height': 280}, 'screenshots': receipts
+          }
+          (output / 'visual-receipts.json').write_text(json.dumps(metadata, indent=2) + '\n')
+          print('VISUAL_RECEIPTS ' + json.dumps(metadata))
+          CAPTURE_RECEIPTS
+      - name: Export fixture diagnostics even after a failed capture
+        if: always()
+        run: |
+          python3 - <<'EXPORT_FIXTURE_DIAGNOSTICS'
+          import os, shutil
+          from pathlib import Path
+          output = Path(os.environ['LINEAR_SEARCH_FILTER_OUTPUT'])
+          output.mkdir(parents=True, exist_ok=True)
+          log = Path('.cache/fixtures/server.log')
+          if log.exists():
+              shutil.copyfile(log, output / 'fixture-server.log')
+              for line in log.read_text(errors='replace').splitlines()[-80:]:
+                  print('FIXTURE_SERVER_LOG ' + line)
+          errors = output / 'fixture-network-errors.jsonl'
+          if errors.exists():
+              for line in errors.read_text().splitlines():
+                  print('FIXTURE_RESOURCE_DIAGNOSTIC ' + line)
+          EXPORT_FIXTURE_DIAGNOSTICS
+      - name: Stop fixture server and restore the exact product tree
+        if: always()
+        run: |
+          if [ -d node_modules ]; then pnpm fixtures:shot --stop || true; fi
+          python3 - <<'CLEANUP'
+          import os
+          from pathlib import Path
+          backup = Path(os.environ['LINEAR_SEARCH_FILTER_OUTPUT']) / 'fixture-page-runner.original.mjs'
+          if backup.exists():
+              Path('config/scripts/component-fixtures/fixture-page-runner.mjs').write_text(backup.read_text())
+          html_backup = Path(os.environ['LINEAR_SEARCH_FILTER_OUTPUT']) / 'fixtures.original.html'
+          if html_backup.exists():
+              Path('src/renderer/fixtures.html').write_text(html_backup.read_text())
+          for name in ['config/review-linear-search-filters.production.ts', 'config/review-linear-search-filters.runtime.ts', 'src/renderer/src/components/task-page/linear/ReviewSearchFilters.fixture.tsx']:
+              Path(name).unlink(missing_ok=True)
+          CLEANUP
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload controls, component screenshots and gate receipts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: linear-search-filters-${{ matrix.mode }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/linear-search-filters/
+            ${{ runner.temp }}/linear-search-filters-changed-gate.log
+            ${{ runner.temp }}/linear-search-filters-pre-commit.log
