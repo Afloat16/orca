@@ -2,6 +2,7 @@ import type { LinearIssue } from '../../../../../shared/linear/issue-types'
 import type { LinearCollectionResult } from '../../../../../shared/linear/workspace-types'
 import type {
   LinearFetchOptions,
+  LinearSearchOptions,
   LinearSlice,
   LinearSliceGet,
   LinearSliceSet
@@ -62,10 +63,14 @@ export function createLinearIssueListActions(
   get: LinearSliceGet
 ): Pick<LinearSlice, 'searchLinearIssues' | 'listLinearIssues'> {
   return {
-    searchLinearIssues: (query, limit = 20, options?: LinearFetchOptions) => {
+    searchLinearIssues: (query, limit = 20, options?: LinearSearchOptions) => {
       const scope = getLinearReadScope(get().settings, options?.sourceContext)
       const workspaceId = getSelectedWorkspaceId(get().linearStatus, options)
-      const key = scopedLinearCacheKey(scope, linearSearchCacheKey(workspaceId, query, limit))
+      const attributeFilter = normalizeListAttributeFilter(options?.attributeFilter)
+      const key = scopedLinearCacheKey(
+        scope,
+        linearSearchCacheKey(workspaceId, query, limit, attributeFilter)
+      )
       return openStoreLinearIssueRead({
         set,
         scope,
@@ -76,7 +81,9 @@ export function createLinearIssueListActions(
         requests: inflightSearchRequests,
         cached: get().linearSearchCache[key],
         dispatch: () =>
-          linearSearchIssues(scope.settings, query, limit, workspaceId).catch(throwReadError),
+          linearSearchIssues(scope.settings, query, limit, workspaceId, attributeFilter).catch(
+            throwReadError
+          ),
         publish: (data) =>
           set((state) => ({
             linearSearchCache: evictStaleEntries({

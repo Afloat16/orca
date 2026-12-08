@@ -17,13 +17,23 @@ export function registerLinearIssueHandlers(ipc: IpcHandleRegistrar = ipcMain): 
     'linear:searchIssues',
     async (
       _event,
-      args: { query: string; limit?: number; workspaceId?: LinearWorkspaceSelection }
+      args: {
+        query: string
+        limit?: number
+        workspaceId?: LinearWorkspaceSelection
+        attributeFilter?: unknown
+      }
     ) => {
       if (typeof args?.query !== 'string') {
         return []
       }
       const limit = Math.min(Math.max(1, args.limit ?? 20), 50)
-      return searchIssues(args.query, limit, normalizeWorkspaceSelection(args.workspaceId))
+      return searchIssues(
+        args.query,
+        limit,
+        normalizeWorkspaceSelection(args.workspaceId),
+        optionalParsedLinearIssueAttributeFilter(args.attributeFilter)
+      )
     }
   )
 

@@ -94,8 +94,7 @@ export function useTaskPageLinearFilterSelection(model: TaskPageLinearListSelect
     linearPrimaryTeamRef
   ])
   const linearSearchActive = isLinearIssueSearchActive(linearSearchInput, appliedLinearSearch)
-  const showLinearAttributeFilters =
-    linearMode === 'issues' && !activeLinearIssueContextLabel && !linearSearchActive
+  const showLinearAttributeFilters = linearMode === 'issues' && !activeLinearIssueContextLabel
 
   const nextModel = model as typeof model & {
     linearAttributePrimaryTeam: typeof linearAttributePrimaryTeam

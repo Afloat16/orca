@@ -10,6 +10,7 @@ import { readLinearIssueContext } from '../../../linear/issues/context/read-issu
 import { searchLinearIssuesForAgents } from '../../../linear/issues/context/issue-context-resolution'
 import type { LinearIssueRequest } from '../../../../shared/linear/agent-access'
 import type { LinearWorkspaceSelection } from '../../../../shared/linear/workspace-types'
+import type { LinearIssueAttributeFilter } from '../../../../shared/linear/issue-attribute-filter'
 import { RuntimeLinearReadCommands } from './runtime-linear-read-commands'
 
 export class RuntimeLinearCommands extends RuntimeLinearReadCommands {
@@ -39,9 +40,10 @@ export class RuntimeLinearCommands extends RuntimeLinearReadCommands {
   async linearSearchIssues(
     query: string,
     limit = 20,
-    workspaceId?: LinearWorkspaceSelection
+    workspaceId?: LinearWorkspaceSelection,
+    attributeFilter?: LinearIssueAttributeFilter
   ): ReturnType<typeof searchLinearIssues> {
-    return searchLinearIssues(query, Math.min(Math.max(1, limit), 50), workspaceId)
+    return searchLinearIssues(query, Math.min(Math.max(1, limit), 50), workspaceId, attributeFilter)
   }
 
   async linearSearchForAgents(args: {

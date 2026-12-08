@@ -151,9 +151,11 @@ export function getSelectedWorkspaceId(
 export function linearSearchCacheKey(
   workspaceId: LinearWorkspaceSelection | null | undefined,
   query: string,
-  limit: number
+  limit: number,
+  attributeFilter?: LinearIssueAttributeFilter | null
 ): string {
-  return `${workspaceId ?? 'default'}::search::${query}::${limit}`
+  const signature = linearIssueAttributeFilterSignature(attributeFilter)
+  return `${workspaceId ?? 'default'}::search::${query}::${limit}${signature ? `::${signature}` : ''}`
 }
 
 export function linearListCacheKey(

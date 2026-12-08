@@ -17,11 +17,9 @@ export function buildLinearIssueListReadArgs(options: {
   filter?: 'assigned' | 'created' | 'all' | 'completed'
   limit: number
   attributeFilter: LinearIssueAttributeFilter
-  searchActive: boolean
   allowAttributeFilter?: boolean
 }): LinearIssueListReadArgs {
   const attributeFilter =
-    options.searchActive ||
     options.allowAttributeFilter === false ||
     isEmptyLinearIssueAttributeFilter(options.attributeFilter)
       ? undefined
@@ -39,17 +37,17 @@ export function buildLinearIssueListRequestSignature(options: {
   workspaceId: string | null | undefined
   filter?: 'assigned' | 'created' | 'all' | 'completed'
   limit: number
-  attributeFilter: LinearIssueAttributeFilter
+  attributeFilter?: LinearIssueAttributeFilter
   searchQuery?: string
 }): string {
   const sourceScope = options.sourceContext
     ? getTaskSourceCacheScope(options.sourceContext)
     : 'local'
   const workspace = options.workspaceId ?? 'default'
-  if (options.searchQuery && options.searchQuery.trim().length > 0) {
-    return `${sourceScope}::${workspace}::search::${options.searchQuery.trim()}`
-  }
   const signature = linearIssueAttributeFilterSignature(options.attributeFilter)
+  if (options.searchQuery && options.searchQuery.trim().length > 0) {
+    return `${sourceScope}::${workspace}::search::${options.searchQuery.trim()}${signature ? `::${signature}` : ''}`
+  }
   return `${sourceScope}::${workspace}::list::${options.filter ?? 'all'}::${options.limit}::${signature}`
 }
 

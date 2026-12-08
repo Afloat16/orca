@@ -153,14 +153,14 @@ export function useTaskPageLinearListEffects(model: TaskPageGlobalEffectsModel) 
       filter: 'all',
       limit: effectiveLinearIssueLimit,
       attributeFilter: linearAttributeFilter,
-      searchActive,
       allowAttributeFilter: selectedLinearWorkspaceId !== 'all'
     })
     const readArgs = searchActive
       ? ({
           kind: 'search',
           query: trimmed,
-          limit: LINEAR_ITEM_LIMIT
+          limit: LINEAR_ITEM_LIMIT,
+          attributeFilter: listReadArgs.attributeFilter
         } as const)
       : listReadArgs
     const cachedResult = getCachedLinearIssues(readArgs, {
@@ -183,7 +183,7 @@ export function useTaskPageLinearListEffects(model: TaskPageGlobalEffectsModel) 
       workspaceId: selectedLinearWorkspaceId,
       filter: 'all',
       limit: effectiveLinearIssueLimit,
-      attributeFilter: linearAttributeFilter,
+      attributeFilter: listReadArgs.attributeFilter ?? undefined,
       searchQuery: searchActive ? trimmed : undefined
     })
     const previousRequest = lastLinearRequestRef.current
@@ -260,7 +260,8 @@ export function useTaskPageLinearListEffects(model: TaskPageGlobalEffectsModel) 
             searchLinearIssues(readArgs.query, LINEAR_ITEM_LIMIT, {
               force: forceRefresh || shouldProbeOnLanding,
               sourceContext: linearTaskSourceContext,
-              workspaceId: selectedLinearWorkspaceId
+              workspaceId: selectedLinearWorkspaceId,
+              attributeFilter: readArgs.attributeFilter
             })
           )
         : observe(
