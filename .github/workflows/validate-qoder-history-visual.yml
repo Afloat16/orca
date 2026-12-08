@@ -1,0 +1,191 @@
+name: Validate Qoder CN history in hidden Electron
+
+on:
+  push:
+    branches: [validate/batch2-qoder-visual-20261208]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-qoder-visual-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  visual:
+    name: qoder-cn-${{ matrix.case }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include: [{"case":"absent","source":"f919565bf5ecab2596dbfb01ad602712b67b7420","tree":"e1f8d4ddbcac4ccbde9015521ebad159a2ac7af6"},{"case":"present","source":"c3fbcc5f40fcd0b6eccbb522aa914bf80a0da995","tree":"95c69f3be27701a1c08fd812dab7ba65947fe3ba"}]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      QODER_CN_VISUAL_EXPECT: ${{ matrix.case }}
+      SOURCE_SHA: ${{ matrix.source }}
+      SOURCE_TREE: ${{ matrix.tree }}
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.source }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Verify source and install isolated UI tools
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          bash .github/scripts/install-ubuntu-apt-packages.sh build-essential fonts-noto-cjk openssh-client python3 ripgrep xvfb zsh openbox x11-utils xdotool
+      - name: Install frozen dependencies and Node natives
+        uses: ./.github/actions/install-node-dependencies
+        id: deps
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+          cache-electron-package: 'true'
+      - name: Install frozen mobile dependencies
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Rebuild this exact source for E2E
+        env:
+          VITE_EXPOSE_STORE: 'true'
+          ORCA_CI_MAIN_SOURCEMAPS: '0'
+        run: |
+          pnpm run build:electron-vite:parallel --mode e2e
+          pnpm run build:cli
+          pnpm run build:web-from-renderer
+      - name: Prepare Electron native runtime
+        uses: ./.github/actions/prepare-native-runtime
+        with:
+          native-runtime: electron
+          node-version: ${{ steps.deps.outputs.node-version }}
+      - name: Install validation-only disk-fixture scenario
+        run: |
+          cat > tests/e2e/desktop/qoder-cn-visual.spec.ts <<'QODER_VISUAL_SPEC'
+          // Validation-branch artifact, not a proposed source change. Copy into tests/e2e/desktop/.
+          import { expect } from '@stablyai/playwright-test'
+          import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+          import { tmpdir } from 'node:os'
+          import { join } from 'node:path'
+          import { test as base } from './electron-fixtures/orca-app'
+          import { startHiddenRendererFrameCapture } from './electron-fixtures/hidden-renderer-frame-capture'
+          
+          const CN_SESSION = '7e0c94b7-c82c-42c6-8469-c9e93e93e377'
+          const CONTROL_SESSION = 'aca34ce0-6239-472b-8c85-a9547179c70b'
+          const CN_TITLE = 'Qoder CN release plan'
+          const CONTROL_TITLE = 'International Qoder control'
+          const expected = process.env.QODER_CN_VISUAL_EXPECT
+          if (expected !== 'present' && expected !== 'absent') {
+            throw new Error('Set QODER_CN_VISUAL_EXPECT=present or absent for the exact checkout')
+          }
+          
+          function transcript(sessionId: string, cwd: string, title: string) {
+            return [
+              { type: 'runtime-config', model: 'qwen4-max' },
+              {
+                type: 'user', uuid: `prompt-${sessionId}`, sessionId, cwd,
+                gitBranch: 'main', entrypoint: 'cli', timestamp: new Date().toISOString(),
+                message: { role: 'user', content: [{ type: 'text', text: title }] }
+              },
+              {
+                type: 'assistant', uuid: `reply-${sessionId}`, sessionId, cwd,
+                timestamp: new Date().toISOString(),
+                message: { role: 'assistant', model: 'qwen4-max', content: [{ type: 'text', text: 'The saved conversation is ready to continue.' }] }
+              }
+            ].map((record) => JSON.stringify(record)).join('\n') + '\n'
+          }
+          
+          const test = base.extend<{ qoderCnStore: string }>({
+            qoderCnStore: async ({ testRepoPath }, use) => {
+              const root = await mkdtemp(join(tmpdir(), 'orca-qoder-cn-visual-'))
+              const bucket = join(root, 'projects', 'visual-project')
+              await mkdir(bucket, { recursive: true })
+              await writeFile(join(bucket, `${CN_SESSION}.jsonl`), transcript(CN_SESSION, testRepoPath, `${CN_TITLE} cnsearchproof`))
+              try {
+                await use(root)
+              } finally {
+                await rm(root, { recursive: true, force: true })
+              }
+            },
+            orcaAppExtraEnv: async ({ qoderCnStore }, use) => {
+              await use({ QODERCN_CONFIG_DIR: qoderCnStore })
+            }
+          })
+          
+          test.use({
+            minimumSeededWorktreeCount: 1,
+            screenshot: 'off',
+            trace: { mode: 'retain-on-failure', screenshots: false, snapshots: false }
+          })
+          
+          test('captures real Qoder CN history discovery and search', async ({ electronApp, orcaPage, testRepoPath }, info) => {
+            const home = await electronApp.evaluate(({ app }) => app.getPath('home'))
+            const controlBucket = join(home, '.qoder', 'projects', 'visual-project')
+            await mkdir(controlBucket, { recursive: true })
+            await writeFile(join(controlBucket, `${CONTROL_SESSION}.jsonl`), transcript(CONTROL_SESSION, testRepoPath, CONTROL_TITLE))
+            await orcaPage.setViewportSize({ width: 1440, height: 960 })
+            const stopCapture = await startHiddenRendererFrameCapture(orcaPage)
+            try {
+              await orcaPage.evaluate(() => {
+                const state = window.__store!.getState()
+                state.setRightSidebarWidth(550)
+                state.setRightSidebarOpen(true)
+                state.setRightSidebarTab('vault')
+              })
+              const refresh = orcaPage.getByRole('button', { name: 'Refresh Session History', exact: true })
+              await expect(refresh).toBeVisible()
+              await refresh.click()
+              await expect(orcaPage.getByText(CONTROL_TITLE, { exact: true }).first()).toBeVisible({ timeout: 60_000 })
+              await expect(refresh).toHaveAttribute('aria-busy', 'false')
+              const cnTitle = orcaPage.getByText(new RegExp(CN_TITLE)).first()
+              if (expected === 'present') {
+                await expect(cnTitle).toBeVisible({ timeout: 60_000 })
+                await expect(orcaPage.getByTestId('ai-vault-session-metadata').filter({ hasText: 'Qoder CLI CN' })).toBeVisible()
+              } else {
+                await expect(cnTitle).toHaveCount(0)
+              }
+              await orcaPage.screenshot({ path: info.outputPath(`qoder-cn-history-${expected}.png`) })
+          
+              await orcaPage.getByRole('textbox', { name: 'Search sessions', exact: true }).fill('cnsearchproof')
+              await expect(orcaPage.getByText(CONTROL_TITLE, { exact: true })).toHaveCount(0)
+              if (expected === 'present') {
+                await expect(cnTitle).toBeVisible({ timeout: 60_000 })
+              } else {
+                await expect(cnTitle).toHaveCount(0)
+              }
+              await expect(refresh).toHaveAttribute('aria-busy', 'false')
+              await orcaPage.screenshot({ path: info.outputPath(`qoder-cn-search-${expected}.png`) })
+              await info.attach('rendered-text', { body: await orcaPage.locator('body').innerText(), contentType: 'text/plain' })
+            } finally {
+              await stopCapture()
+            }
+          })
+          QODER_VISUAL_SPEC
+      - name: Capture real history and search in hidden renderers
+        run: |
+          timeout 1200 xvfb-run --auto-servernum bash .github/scripts/e2e-with-window-manager.sh env SKIP_BUILD=1 ORCA_E2E_FORWARD_APP_LOGS=1 ORCA_E2E_WEB_CLIENT=1 pnpm run test:e2e tests/e2e/desktop/qoder-cn-visual.spec.ts --workers=1 --reporter=list | tee "$RUNNER_TEMP/qoder-visual.log"
+      - name: Verify source still matches the recorded revision
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+      - name: Upload seeded screenshots and receipts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: qoder-cn-${{ matrix.case }}-visual
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            test-results/
+            ${{ runner.temp }}/qoder-visual.log
