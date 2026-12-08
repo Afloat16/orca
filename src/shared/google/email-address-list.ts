@@ -177,8 +177,9 @@ function mailboxName(text: string, allowEmpty = false): boolean {
 
 /** Validate a complete input mailbox without changing permissive header extraction. */
 export function validatedMailboxAddress(entry: string): string | null {
-  const text = entry.trim()
-  if (/^[^\s@<>]+@\[[^\s@[\]<>]+\]$/.test(text)) {
+  const bare = scan(entry)
+  const text = bare.outside.trim()
+  if (!bare.unclosed && bare.angleCount === 0 && /^[^\s@<>]+@\[[^\s@[\]<>]+\]$/.test(text)) {
     return text.toLowerCase()
   }
   let colon = -1
