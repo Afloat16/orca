@@ -106,8 +106,11 @@ export function withoutAddressComments(entry: string): string {
 // A group name holds no address, so a colon after an address stays for validation to reject
 // rather than silently dropping that address.
 function isGroupName(prefix: string): boolean {
-  const { outside, lastAngle, blank } = scan(prefix)
-  return !blank && lastAngle === null && !outside.includes('@')
+  let hasAddress = false
+  const { lastAngle, blank } = scan(prefix, (index) => {
+    hasAddress ||= prefix[index] === '@'
+  })
+  return !blank && lastAngle === null && !hasAddress
 }
 
 /**
@@ -155,7 +158,7 @@ export function mailboxAddress(entry: string): string | null {
   if (unclosed) {
     return null
   }
-  // A group name splitAddresses kept (`"a@b": x@y;`) prefixes it; an obsolete route (`<@relay:a@x.com>`) its hops.
+  // An unsplit group prefixes the address; an obsolete route (`<@relay:a@x.com>`) its hops.
   const raw = lastAngle ?? outside.replace(/;\s*$/, '')
   const address = raw
     .slice(raw.lastIndexOf(':') + 1)
@@ -172,8 +175,12 @@ function mailboxName(text: string, allowEmpty = false): boolean {
   return !unclosed && !invalid && angleCount === 0 && (allowEmpty || !blank)
 }
 
-/** Validate one complete input mailbox before extracting its address; header extraction stays permissive. */
+/** Validate a complete input mailbox without changing permissive header extraction. */
 export function validatedMailboxAddress(entry: string): string | null {
+  const text = entry.trim()
+  if (/^[^\s@<>]+@\[[^\s@[\]<>]+\]$/.test(text)) {
+    return text.toLowerCase()
+  }
   let colon = -1
   let semicolon = -1
   let invalid = false
@@ -214,12 +221,13 @@ export function validatedMailboxAddress(entry: string): string | null {
     ) {
       return null
     }
-    const route = raw.lastIndexOf(':')
-    if (route !== -1) {
-      if (!/^@[^\s@<>(),;:]+(?:\s*,\s*@[^\s@<>(),;:]+)*$/.test(raw.slice(0, route).trim())) {
+    if (raw.trimStart().startsWith('@')) {
+      const route =
+        /^\s*@(?:\[[^\]\s@<>]+\]|[^\s@<>(),;:]+)(?:\s*,\s*@(?:\[[^\]\s@<>]+\]|[^\s@<>(),;:]+))*\s*:/.exec(raw)
+      if (!route) {
         return null
       }
-      raw = raw.slice(route + 1)
+      raw = raw.slice(route[0].length)
     }
   }
   const address = raw.trim().toLowerCase()

@@ -15,6 +15,7 @@ it('checks the mailbox in a named attendee and removes the named account itself'
         calendars: {
           primary: { busy: [] },
           'local@host': { busy: [] },
+          'literal@[ipv6:2001:db8::1]': { busy: [] },
           'sam@example.test': {
             busy: [{ start: '2026-12-08T09:00:00Z', end: '2026-12-08T11:00:00Z' }]
           }
@@ -35,17 +36,18 @@ it('checks the mailbox in a named attendee and removes the named account itself'
         '"Lee, Sam" <SAM@example.test>',
         'sam@example.test',
         'Owner <owner@example.test>',
-        '"ops@team": sam@example.test;',
+        '"ops@team": sam@example.test, local@host;',
         '<@relay.x.com,@backup.x.com:sam@example.test>',
         'Local<local@host>',
         '<local@host>',
-        'local@host'
+        'local@host',
+        'literal@[IPv6:2001:db8::1]'
       ].join(', ')
     ),
     duration: '30m',
     now: Date.parse('2026-12-08T09:00:00Z')
   })
-  expect(result.people).toEqual(['sam@example.test', 'local@host'])
+  expect(result.people).toEqual(['sam@example.test', 'local@host', 'literal@[ipv6:2001:db8::1]'])
   expect(result.unknown).toEqual([])
   expect(result.slots[0]).toEqual({
     start: '2026-12-08T11:00:00.000Z',
