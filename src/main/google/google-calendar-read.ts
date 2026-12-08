@@ -257,7 +257,7 @@ export async function getCalendarEvent(
     `${CALENDAR}/calendars/${encodeURIComponent(calendar.id)}/events/${target.eventId}`,
     parseGoogleJson(EventSchema)
   )
-  if (!event) {
+  if (!event || event.status === 'cancelled') {
     throw new GoogleToolError(`There is no such event on ${nameOf(calendar)}.`)
   }
   const organizer = event.organizer?.displayName ?? event.organizer?.email
