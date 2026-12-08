@@ -1,0 +1,225 @@
+name: Validate literal visual image sources
+
+on:
+  push:
+    branches:
+      - validate/visual-image-literal-60663-20261208
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      SOURCE_SHA: 1cc0bcd0fe810654886273346233cfaf5b28d77b
+      SOURCE_TREE: c022c7477c85cad181d1661e4a298a51bc57fe52
+      PREVIOUS_SHA: a98e444adbe2edc5ee972ba6363202e3db85a05f
+      ORCA_BACKGROUND_LAUNCH: '1'
+    steps:
+      - name: Checkout exact candidate source
+        uses: actions/checkout@v6
+        with:
+          ref: 1cc0bcd0fe810654886273346233cfaf5b28d77b
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify source identity and delta
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          const files = execFileSync('git', ['diff', '--name-only', process.env.PREVIOUS_SHA, 'HEAD'], { encoding: 'utf8' }).trim().split('\n')
+          assert.deepEqual(files, ["mobile/src/session/native-chat/visual/mobile-native-chat-visual-read.test.ts","mobile/src/session/native-chat/visual/mobile-native-chat-visual-read.ts","src/main/native-chat/conversation-files/native-chat-visual-image-read.test.ts","src/main/native-chat/conversation-files/native-chat-visual-image-read.ts","src/renderer/src/components/native-chat/media/visuals/native-chat-visual-image-call.test.ts","src/renderer/src/components/native-chat/media/visuals/native-chat-visual-read-client.ts","src/shared/native-chat/visuals/native-chat-visual-image-entities.test.ts","src/shared/native-chat/visuals/native-chat-visual-image-loading.ts","src/shared/native-chat/visuals/native-chat-visual-images.ts","src/shared/rpc-contract/structured-agent-session/agent-session-visual-params.ts"])
+          JS
+
+      - name: Install the repository toolchain and frozen dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+
+      - name: Install frozen mobile dependencies with repository lifecycle scripts
+        uses: ./.github/actions/install-mobile-dependencies
+
+      - name: Require reader and caller regressions to reject the preceding behavior
+        run: |
+          regression=src/main/native-chat/conversation-files/native-chat-visual-image-read.test.ts
+          entities=src/shared/native-chat/visuals/native-chat-visual-image-entities.test.ts
+          caller=src/renderer/src/components/native-chat/media/visuals/native-chat-visual-image-call.test.ts
+          sources=(
+            src/main/native-chat/conversation-files/native-chat-visual-image-read.ts
+            src/shared/native-chat/visuals/native-chat-visual-images.ts
+            src/renderer/src/components/native-chat/media/visuals/native-chat-visual-read-client.ts
+          )
+          for source in "${sources[@]}"; do
+            git show "$PREVIOUS_SHA:$source" > "$source"
+          done
+          set +e
+          timeout 900 pnpm test "$regression" "$entities" "$caller" --maxWorkers=2 \
+            --reporter=json --outputFile="$RUNNER_TEMP/images-old.json" \
+            > "$RUNNER_TEMP/images-old.log" 2>&1
+          status=$?
+          set -e
+          git restore --source "$SOURCE_SHA" --worktree "${sources[@]}"
+          cat "$RUNNER_TEMP/images-old.log"
+          test "$status" -eq 1
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'images-old.json'), 'utf8'))
+          assert.equal(report.numTotalTests, 9)
+          assert.equal(report.numFailedTests, 3)
+          assert.equal(report.numPassedTests, 6)
+          assert.equal(report.numRuntimeErrorTestSuites ?? 0, 0)
+          const failed = report.testResults.flatMap(result => result.assertionResults).filter(result => result.status === 'failed')
+          for (const name of [/through real host reads/, /whole decoded CSS token remains valid/, /older strict host refuses literal ampersands/]) {
+            assert.ok(failed.some(result => name.test(result.fullName)), String(name))
+          }
+          assert.match(failed.find(result => /through real host reads/.test(result.fullName)).failureMessages.join('\n'), /not_found/)
+          console.log('The unchanged real-reader, CSS-token, and older-host regressions reject the preceding production files; six existing controls pass')
+          JS
+          git diff --exit-code
+
+      - name: Require the mobile regression to reject the preceding caller
+        run: |
+          source=mobile/src/session/native-chat/visual/mobile-native-chat-visual-read.ts
+          git show "$PREVIOUS_SHA:$source" > "$source"
+          set +e
+          timeout 900 pnpm --dir mobile test src/session/native-chat/visual/mobile-native-chat-visual-read.test.ts \
+            --maxWorkers=2 --reporter=json --outputFile="$RUNNER_TEMP/images-mobile-old.json" \
+            > "$RUNNER_TEMP/images-mobile-old.log" 2>&1
+          status=$?
+          set -e
+          git restore --source "$SOURCE_SHA" --worktree "$source"
+          cat "$RUNNER_TEMP/images-mobile-old.log"
+          test "$status" -eq 1
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'images-mobile-old.json'), 'utf8'))
+          assert.equal(report.numTotalTests, 1)
+          assert.equal(report.numFailedTests, 1)
+          assert.equal(report.numRuntimeErrorTestSuites ?? 0, 0)
+          const failed = report.testResults.flatMap(result => result.assertionResults).filter(result => result.status === 'failed')
+          assert.match(failed[0].fullName, /keeps later visual images available/)
+          console.log('The unchanged mobile regression rejects the preceding caller')
+          JS
+          git diff --exit-code
+
+      - name: Verify current visual parsing, host reads, and desktop compatibility
+        run: |
+          timeout 900 pnpm test src/shared/native-chat/visuals \
+            src/main/native-chat/conversation-files/native-chat-visual-image-read.test.ts \
+            src/renderer/src/components/native-chat/media/visuals/native-chat-visual-image-call.test.ts \
+            --maxWorkers=2 --reporter=json --outputFile="$RUNNER_TEMP/images-new.json" \
+            | tee "$RUNNER_TEMP/images-new.log"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'images-new.json'), 'utf8'))
+          assert.equal(report.numFailedTests, 0)
+          assert.equal(report.numRuntimeErrorTestSuites ?? 0, 0)
+          assert.equal(report.numPassedTests, 13)
+          console.log('Current visual, reader, and desktop suites:', report.numPassedTests, 'passed')
+          JS
+
+      - name: Verify current mobile compatibility
+        run: |
+          timeout 900 pnpm --dir mobile test src/session/native-chat/visual/mobile-native-chat-visual-read.test.ts \
+            --maxWorkers=2 --reporter=json --outputFile="$RUNNER_TEMP/images-mobile-new.json" \
+            | tee "$RUNNER_TEMP/images-mobile-new.log"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'images-mobile-new.json'), 'utf8'))
+          assert.equal(report.numFailedTests, 0)
+          assert.equal(report.numRuntimeErrorTestSuites ?? 0, 0)
+          assert.equal(report.numPassedTests, 1)
+          console.log('Current mobile compatibility suite:', report.numPassedTests, 'passed')
+          JS
+
+      - name: Run the original required changed-code gate
+        run: |
+          timeout 900 pnpm check:changed --base="$PREVIOUS_SHA" --maxWorkers=2 --timeout=15 \
+            | tee "$RUNNER_TEMP/images-check-changed.log"
+
+      - name: Verify the production main bundle contains the decoder dependency
+        env:
+          ORCA_ELECTRON_VITE_TARGET: main
+        run: |
+          timeout 900 pnpm run build:electron-vite --config config/electron-vite-target.config.cts --ignoreConfigWarning \
+            | tee "$RUNNER_TEMP/images-main-build.log"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync, readdirSync } from 'node:fs'
+          import { join } from 'node:path'
+          const root = 'out/main'
+          const output = readdirSync(root, { recursive: true }).filter(file => /\.(?:c|m)?js$/.test(file))
+          assert.ok(output.length > 0, 'The production main target must emit JavaScript')
+          const external = /\b(?:require|import)\s*\(\s*['"]entities(?:\/[^'"]*)?['"]\s*\)|\bfrom\s*['"]entities(?:\/[^'"]*)?['"]/
+          for (const file of output) {
+            assert.doesNotMatch(readFileSync(join(root, file), 'utf8'), external, 'Unexpected runtime entities dependency in ' + file)
+          }
+          console.log('Verified', output.length, 'production main JavaScript files without external entities imports')
+          JS
+
+      - name: Execute the real pre-commit hook on the candidate delta
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name Afloat
+          git config user.email ShuffleMonkey@163.com
+          git reset --soft "$PREVIOUS_SHA"
+          git commit -m 'fix(chat): preserve literal image entities across host reads' \
+            | tee "$RUNNER_TEMP/images-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$PREVIOUS_SHA"
+          git diff --exit-code
+          git diff --cached --exit-code
+          git checkout --detach "$SOURCE_SHA"
+
+      - name: Verify unchanged source after checks
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+
+      - name: Upload regression and gate receipts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: visual-image-literal-60663
+          path: |
+            ${{ runner.temp }}/images-old.json
+            ${{ runner.temp }}/images-old.log
+            ${{ runner.temp }}/images-new.json
+            ${{ runner.temp }}/images-new.log
+            ${{ runner.temp }}/images-check-changed.log
+            ${{ runner.temp }}/images-pre-commit.log
+            ${{ runner.temp }}/images-main-build.log
+            ${{ runner.temp }}/images-mobile-old.json
+            ${{ runner.temp }}/images-mobile-old.log
+            ${{ runner.temp }}/images-mobile-new.json
+            ${{ runner.temp }}/images-mobile-new.log
+          retention-days: 7
+          if-no-files-found: warn
