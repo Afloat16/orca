@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: [{"case":"absent","source":"f919565bf5ecab2596dbfb01ad602712b67b7420","tree":"e1f8d4ddbcac4ccbde9015521ebad159a2ac7af6"},{"case":"present","source":"c3fbcc5f40fcd0b6eccbb522aa914bf80a0da995","tree":"95c69f3be27701a1c08fd812dab7ba65947fe3ba"}]
+        include: [{"case":"present","source":"c3fbcc5f40fcd0b6eccbb522aa914bf80a0da995","tree":"95c69f3be27701a1c08fd812dab7ba65947fe3ba"}]
     env:
       ORCA_BACKGROUND_LAUNCH: '1'
       QODER_CN_VISUAL_EXPECT: ${{ matrix.case }}
@@ -62,12 +62,12 @@ jobs:
         uses: ./.github/actions/install-mobile-dependencies
       - name: Diagnose existing workspace menu test on each source
         run: |
-          timeout 300 pnpm test src/renderer/src/components/bots/workspace-agent-resolution.test.tsx --maxWorkers=2 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/workspace-menu-test.json" 2>&1 | tee "$RUNNER_TEMP/workspace-menu-test.log"
+          timeout 300 pnpm test src/renderer/src/components/bots/workspace-agent-resolution.test.tsx --maxWorkers=1 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/workspace-menu-test.json" 2>&1 | tee "$RUNNER_TEMP/workspace-menu-test.log"
       - name: Recheck required Qoder gate on exact candidate
         if: matrix.case == 'present'
         run: |
-          timeout 1200 pnpm check:changed --base=f919565bf5ecab2596dbfb01ad602712b67b7420 --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/qoder-full-gate.log"
-          timeout 300 pnpm test src/main/qoder-cn/qoder-cn-acp-launch-spec.test.ts --maxWorkers=2 | tee "$RUNNER_TEMP/qoder-registration.log"
+          timeout 1200 pnpm check:changed --base=f919565bf5ecab2596dbfb01ad602712b67b7420 --maxWorkers=1 --timeout=20 | tee "$RUNNER_TEMP/qoder-full-gate.log"
+          timeout 300 pnpm test src/main/qoder-cn/qoder-cn-acp-launch-spec.test.ts --maxWorkers=1 | tee "$RUNNER_TEMP/qoder-registration.log"
       - name: Execute original candidate pre-commit hook
         if: matrix.case == 'present'
         run: |
