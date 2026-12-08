@@ -1,0 +1,306 @@
+name: Validate Slack literal code in native chat
+
+on:
+  push:
+    branches: [validate/batch2-slack-code-visual-20261208]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-slack-code-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  native-chat:
+    name: slack-code-${{ matrix.case }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - case: rewritten
+            source: 8af07af0336cd23d53afd551b009bdd5d385ae7b
+            tree: fb36dd0063e7a428bed223c60339a685d331bbe9
+          - case: literal
+            source: 1b2c1d45df57a66cf867f00b012a75e7fd0ebe56
+            tree: 63bb73fc06aa62b0423c6027042534551fdee225
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SLACK_CODE_EXPECT: ${{ matrix.case }}
+      SOURCE_SHA: ${{ matrix.source }}
+      SOURCE_TREE: ${{ matrix.tree }}
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.source }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify source and prepare isolated runner
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          for source in /etc/apt/apt-mirrors.txt /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+            if [ -f "$source" ]; then
+              sudo sed -i -E 's#https?://[a-z0-9.-]+\.ec2\.archive\.ubuntu\.com/ubuntu#https://archive.ubuntu.com/ubuntu#g' "$source"
+            fi
+          done
+      - name: Install frozen dependencies and Node natives
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+          cache-electron-package: 'true'
+      - name: Install frozen mobile dependencies
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Run required changed-code gate on exact candidate
+        if: matrix.case == 'literal'
+        run: |
+          timeout 1200 pnpm check:changed --base=8af07af0336cd23d53afd551b009bdd5d385ae7b --maxWorkers=1 --timeout=20 | tee "$RUNNER_TEMP/slack-code-full-gate.log"
+      - name: Run production formatter and connector tests
+        run: |
+          timeout 300 pnpm test src/shared/connectors/slack-message-markup.test.ts src/shared/connector-asker-prompt.test.ts --maxWorkers=1 | tee "$RUNNER_TEMP/slack-code-regression.log"
+      - name: Execute original candidate pre-commit hook
+        if: matrix.case == 'literal'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name Afloat16
+          git config user.email 132809511+Afloat16@users.noreply.github.com
+          git reset --soft 8af07af0336cd23d53afd551b009bdd5d385ae7b
+          git commit -m "ci: verify Slack literal-code contribution hook" | tee "$RUNNER_TEMP/slack-code-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Install real headless Chromium
+        run: |
+          timeout 600 pnpm exec playwright install --with-deps chromium-headless-shell
+      - name: Install validation-only native message fixture
+        run: |
+          cat > src/renderer/src/components/native-chat/messages/rows/NativeChatSlackLiteralCode.fixture.tsx <<'SLACK_NATIVE_FIXTURE'
+          // Validation-only fixture: use the same journal-to-message path as NativeChatSlackMessageRow.fixture.
+          import { defineFixture } from '../../../../component-fixtures/component-fixture'
+          import { connectorAskerPrompt } from '../../../../../../shared/connector-asker-prompt'
+          import { storedConnectorAsker } from '../../../../../../shared/connector-message-asker'
+          import type { ConnectorAsker } from '../../../../../../shared/connectors/connector-cloud-contract'
+          import type { AgentJournalRenderItem } from '../../../../../../shared/agent-session/journal/agent-session-journal-types'
+          import { projectStructuredItemToNativeChat } from '../../../../../../shared/agent-session/view/structured-agent-session-projection'
+          import { MessageRow } from './NativeChatMessageRow'
+
+          const MIXED_TEXT =
+            '<@U0ANN|Ann Park> compare `<Map>` with `a &lt; b &amp;&amp; b &gt; c`:\n\n' +
+            '```\n<@U0ANN|Ann Park>\n&lt;div&gt; &amp;copy;\n```\n\n' +
+            'Read <https://github.com/stablyai/orca/pull/1|the release PR> in <#C0ORCA|p-orca>.'
+          const CODE_ONLY_TEXT = 'Compare `a &lt; b &amp;&amp; b &gt; c` before saving the condition.'
+
+          function slackFixture(scene: string, text: string) {
+            const asker: ConnectorAsker = {
+              userId: 'U0SAM',
+              name: 'Sam Lee',
+              role: 'member',
+              place: { kind: 'public_channel', id: 'C0ORCA' },
+              text,
+              context: []
+            }
+            const journal: AgentJournalRenderItem = {
+              itemId: 'slack-literal-code',
+              sequence: 1,
+              revision: 0,
+              observedAt: 0,
+              body: {
+                kind: 'message',
+                role: 'user',
+                origin: 'connector',
+                asker: storedConnectorAsker('slack', asker),
+                blocks: [{ type: 'text', text: connectorAskerPrompt('slack', asker) }]
+              }
+            }
+            const message = projectStructuredItemToNativeChat(journal)
+            if (!message) throw new Error('The production projector did not return the connector message')
+            return defineFixture({
+              width: 760,
+              // Only expose the real input/output for a receipt; do not replace any application behavior.
+              setup: () => {
+                Reflect.set(window, '__slackLiteralCodeEvidence', { scene, text, journal, message })
+              },
+              render: () => (
+                <div className="native-chat-appearance p-4">
+                  <MessageRow message={message} expandSignal={false} onScrollMessageToTop={() => {}} />
+                </div>
+              )
+            })
+          }
+
+          export const mixedMarkup = slackFixture('mixedMarkup', MIXED_TEXT)
+          export const escapedCodeOnly = slackFixture('escapedCodeOnly', CODE_ONLY_TEXT)
+          SLACK_NATIVE_FIXTURE
+          cat > tests/component-fixtures/slack-code-markup-visual.spec.ts <<'SLACK_NATIVE_SPEC'
+          // Validation-only: real renderer component, production connector prompt/projection, real clipboard.
+          import { expect, test } from '@playwright/test'
+
+          const expected = process.env.SLACK_CODE_EXPECT
+          if (expected !== 'rewritten' && expected !== 'literal') {
+            throw new Error('Set SLACK_CODE_EXPECT=rewritten or literal for the exact source checkout')
+          }
+          const fixed = expected === 'literal'
+          const COMPONENT = 'native-chat/messages/rows/NativeChatSlackLiteralCode'
+          const INLINE = 'a < b && b > c'
+          const RAW_INLINE = 'a &lt; b &amp;&amp; b &gt; c'
+          const FENCE = '<@U0ANN|Ann Park>\n<div> &copy;'
+          const REWRITTEN_FENCE = '[@Ann Park](<orca-mention:>)\n&lt;div&gt; &amp;copy;'
+
+          test.use({
+            viewport: { width: 1000, height: 820 },
+            reducedMotion: 'reduce',
+            permissions: ['clipboard-read', 'clipboard-write']
+          })
+
+          for (const theme of ['light', 'dark'] as const) {
+            for (const scene of ['mixedMarkup', 'escapedCodeOnly'] as const) {
+              test(`${scene} ${theme}: actual Slack code is ${expected}`, async ({ page }, info) => {
+                test.setTimeout(120_000)
+                await page.goto(`/fixtures.html?id=${COMPONENT}:${scene}&theme=${theme}`)
+                await expect(page.locator('html')).toHaveAttribute('data-fixture-state', 'ready', {
+                  timeout: 90_000
+                })
+                const frame = page.locator('#component-fixture-frame')
+                const row = frame.locator('[data-native-chat-message-id="slack-literal-code"]')
+                await expect(row).toBeVisible()
+                await expect(row.getByText('Sam Lee', { exact: true })).toBeVisible()
+                const showFull = row.getByRole('button', { name: 'Show full message', exact: true })
+                if (await showFull.isVisible()) await showFull.click()
+                const markdown = row.locator('.native-chat-markdown')
+                await expect(markdown).toBeVisible()
+                const inlineCodes = await markdown
+                  .locator('code')
+                  .evaluateAll((nodes) =>
+                    nodes.filter((node) => !node.closest('pre')).map((node) => node.textContent)
+                  )
+                expect(inlineCodes).toEqual(
+                  scene === 'mixedMarkup'
+                    ? [fixed ? '<Map>' : '&#60;Map&#62;', fixed ? INLINE : RAW_INLINE]
+                    : [fixed ? INLINE : RAW_INLINE]
+                )
+                const code = row.locator('[data-native-chat-code-content]')
+                if (scene === 'mixedMarkup') {
+                  await expect(code).toBeVisible()
+                  expect((await code.textContent())?.trimEnd()).toBe(fixed ? FENCE : REWRITTEN_FENCE)
+                  await expect(markdown.locator('[data-orca-mention]')).toHaveText(['@Ann Park', '#p-orca'])
+                  await expect(
+                    markdown.getByRole('link', { name: 'the release PR', exact: true })
+                  ).toHaveAttribute('href', 'https://github.com/stablyai/orca/pull/1')
+                  await expect(code.locator('[data-orca-mention], a')).toHaveCount(0)
+                } else {
+                  await expect(code).toHaveCount(0)
+                  await expect(markdown.locator('[data-orca-mention], a')).toHaveCount(0)
+                }
+
+                // Capture the actual application component before clicking its clipboard controls.
+                await page.mouse.move(950, 780)
+                const png = info.outputPath(`slack-native-chat-${expected}-${scene}-${theme}.png`)
+                await frame.screenshot({ path: png, animations: 'disabled' })
+                await info.attach('native-chat-renderer', { path: png, contentType: 'image/png' })
+
+                let copiedCode: string | null = null
+                if (scene === 'mixedMarkup') {
+                  await row.locator('[data-native-chat-code-block]').hover()
+                  await row.getByRole('button', { name: 'Copy code', exact: true }).click()
+                  await expect
+                    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+                    .toBe(await code.textContent())
+                  copiedCode = await page.evaluate(() => navigator.clipboard.readText())
+                }
+                await row.hover()
+                await row.getByRole('button', { name: 'Copy message', exact: true }).click()
+                const expectedMessage =
+                  scene === 'mixedMarkup'
+                    ? `@Ann Park compare \`<Map>\` with \`${INLINE}\`:\n\n` +
+                      `\`\`\`\n${fixed ? '<@U0ANN|Ann Park>' : '@Ann Park'}\n<div> &copy;\n\`\`\`\n\n` +
+                      'Read the release PR (https://github.com/stablyai/orca/pull/1) in #p-orca.'
+                    : `Compare \`${fixed ? INLINE : RAW_INLINE}\` before saving the condition.`
+                await expect
+                  .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+                  .toBe(expectedMessage)
+                const copiedMessage = await page.evaluate(() => navigator.clipboard.readText())
+                const projected = await page.evaluate(() => Reflect.get(window, '__slackLiteralCodeEvidence'))
+                expect(projected.journal.body.origin).toBe('connector')
+                expect(projected.journal.body.role).toBe('user')
+                expect(projected.journal.body.asker.source).toBe('slack')
+                expect(projected.journal.body.blocks[0].text).toContain(projected.text)
+                expect(projected.message.blocks[0].text).toBe(expectedMessage)
+                if (scene === 'escapedCodeOnly') {
+                  expect(projected.message.drawnMarkdown).toBe(fixed ? expectedMessage : undefined)
+                }
+                const receipt = {
+                  source: process.env.SOURCE_SHA,
+                  expected,
+                  theme,
+                  scene,
+                  inlineCodes,
+                  copiedCode,
+                  copiedMessage,
+                  projected
+                }
+                console.log('SLACK_RENDER_RECEIPT ' + JSON.stringify(receipt))
+                await info.attach('production-connector-projection-and-clipboard', {
+                  body: JSON.stringify(receipt, null, 2),
+                  contentType: 'application/json'
+                })
+              })
+            }
+          }
+          SLACK_NATIVE_SPEC
+      - name: Render actual native chat and exercise clipboard controls
+        run: |
+          timeout 1200 pnpm exec playwright test --config tests/component-fixtures/playwright.config.ts tests/component-fixtures/slack-code-markup-visual.spec.ts --workers=1 --reporter=list | tee "$RUNNER_TEMP/slack-code-visual.log"
+      - name: Print actual PNG captures for direct review
+        if: always()
+        run: |
+          node --input-type=module <<'SLACK_NATIVE_PNG'
+          import { readdirSync, readFileSync, existsSync } from 'node:fs'
+          import { join } from 'node:path'
+          import { createHash } from 'node:crypto'
+          function walk(dir) {
+            if (!existsSync(dir)) return []
+            return readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)])
+          }
+          for (const path of walk('test-results').filter(path => /slack-native-chat-.*\.png$/.test(path))) {
+            const bytes = readFileSync(path)
+            const data = bytes.toString('base64')
+            console.log('SLACK_PNG_BEGIN ' + JSON.stringify({ path, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }))
+            for (let offset = 0; offset < data.length; offset += 4096) console.log('SLACK_PNG_DATA ' + data.slice(offset, offset + 4096))
+            console.log('SLACK_PNG_END ' + path)
+          }
+          SLACK_NATIVE_PNG
+      - name: Verify source still matches the recorded revision
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+      - name: Upload actual renderer screenshots and receipts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: slack-code-${{ matrix.case }}-visual
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            test-results/
+            ${{ runner.temp }}/slack-code-visual.log
+            ${{ runner.temp }}/slack-code-full-gate.log
+            ${{ runner.temp }}/slack-code-regression.log
+            ${{ runner.temp }}/slack-code-pre-commit.log
