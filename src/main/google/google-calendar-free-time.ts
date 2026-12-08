@@ -4,7 +4,7 @@
 import { z } from 'zod'
 import { lazyZodSchema } from '../../shared/schema/lazy-zod-schema'
 import type { CalendarSuggestView, FreeSlot } from '../../shared/google/google-write-types'
-import { mailboxAddress } from '../../shared/google/email-address-list'
+import { validatedMailboxAddress } from '../../shared/google/email-address-list'
 import { GoogleToolError, parseGoogleJson, type GoogleApi } from './google-api-client'
 import { CALENDAR, pickCalendar } from './google-calendar-read'
 import { parseDuration } from './google-event-time'
@@ -63,14 +63,18 @@ export async function suggestCalendarTime(
   }
 ): Promise<CalendarSuggestView> {
   const people = [
-    ...new Set(args.with.map((entry) => mailboxAddress(entry) ?? entry.trim().toLowerCase()))
-  ].filter((email) => email !== api.email.toLowerCase())
-  const named = people.find((entry) => !/^[^\s@]+@[^\s@]+$/.test(entry))
-  if (named) {
-    throw new GoogleToolError(
-      `"${named.slice(0, 80)}" isn't an email address. \`orca contacts find <name>\` looks one up.`
+    ...new Set(
+      args.with.map((entry) => {
+        const address = validatedMailboxAddress(entry)
+        if (address === null) {
+          throw new GoogleToolError(
+            `"${entry.slice(0, 80)}" isn't an email address. \`orca contacts find <name>\` looks one up.`
+          )
+        }
+        return address
+      })
     )
-  }
+  ].filter((email) => email !== api.email.toLowerCase())
   if (people.length > MAX_PEOPLE) {
     throw new GoogleToolError(`Check up to ${MAX_PEOPLE} people at once.`)
   }
