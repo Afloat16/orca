@@ -1,0 +1,450 @@
+name: Prove headless daemon upgrade
+
+on:
+  push:
+    branches: [validate/batch2-daemon-handover-20261208]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  handover:
+    name: ${{ matrix.mode }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - mode: preserved
+            source: 52548cd007faae23a39f05c1f49672177bae9126
+            tree: e8ccf6e1f6026243e9de436c3255816178322024
+          - mode: replaced
+            source: 83b4604a19afa3a125e567ee96a528514befbe22
+            tree: be19c03ec2b03706ab4fa63db3e2d97316f55bf1
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: ${{ matrix.source }}
+      SOURCE_TREE: ${{ matrix.tree }}
+      BASE_SHA: 52548cd007faae23a39f05c1f49672177bae9126
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.source }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify source identity
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          if [ "$SOURCE_SHA" != "$BASE_SHA" ]; then
+            test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+            test "$(git diff --name-only "$BASE_SHA" HEAD)" = src/main/daemon/launch/daemon-out-of-process-launcher.ts
+          fi
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: matrix.mode == 'replaced'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Check candidate using required repository gate
+        if: matrix.mode == 'replaced'
+        run: |
+          timeout 1200 pnpm check:changed --base="$BASE_SHA" --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/changed-gate.log"
+      - name: Execute original pre-commit hook
+        if: matrix.mode == 'replaced'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name Afloat16
+          git config user.email 132809511+Afloat16@users.noreply.github.com
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: verify daemon contribution hook" | tee "$RUNNER_TEMP/pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Build real Rust terminal host
+        run: |
+          cargo build --manifest-path native/orca-terminal-host/Cargo.toml --locked --release
+      - name: Build actual daemon and launcher validation driver
+        run: |
+          cat > config/daemon-handover-build.mjs <<'BUILD'
+          // Validation-only: copy to config/daemon-handover-build.mjs in a full checkout.
+          import { build } from 'esbuild'
+          import { mkdir } from 'node:fs/promises'
+          import { dirname, join, resolve } from 'node:path'
+          import {
+            ORCAD_BUNDLE_PLUGINS,
+            ORCAD_COMMONJS_MODULE_OPTIONS,
+            ORCAD_EXTERNAL_MODULES,
+            ORCAD_SERVER_BUILD_TARGET
+          } from './scripts/orcad-distribution/server-bundle/orcad-entry-build.mjs'
+          
+          const root = resolve(import.meta.dirname, '..')
+          const output = resolve(process.env.DAEMON_HANDOVER_APP ?? join(root, 'out/daemon-handover-proof'))
+          await mkdir(output, { recursive: true })
+          for (const [entry, name] of [
+            ['src/main/daemon/daemon-entry.ts', 'daemon-entry.js'],
+            ['config/daemon-handover-live.ts', 'daemon-handover-live.cjs']
+          ]) {
+            const outfile = join(output, name)
+            await mkdir(dirname(outfile), { recursive: true })
+            await build({
+              ...ORCAD_COMMONJS_MODULE_OPTIONS,
+              absWorkingDir: root,
+              entryPoints: [join(root, entry)],
+              bundle: true,
+              platform: 'node',
+              target: ORCAD_SERVER_BUILD_TARGET,
+              conditions: ['orca-source'],
+              format: 'cjs',
+              outfile,
+              external: ORCAD_EXTERNAL_MODULES,
+              plugins: ORCAD_BUNDLE_PLUGINS,
+              define: {
+                ...ORCAD_COMMONJS_MODULE_OPTIONS.define,
+                'process.env.NODE_ENV': '"production"'
+              },
+              logLevel: 'info'
+            })
+          }
+          console.log(JSON.stringify({ output, realDaemonEntry: join(output, 'daemon-entry.js') }))
+          
+          BUILD
+          cat > config/daemon-handover-live.ts <<'LIVE'
+          // Validation-only: copy to config/daemon-handover-live.ts. No business mocks or fake daemons.
+          import assert from 'node:assert/strict'
+          import { randomUUID } from 'node:crypto'
+          import { constants, existsSync, readFileSync } from 'node:fs'
+          import { access, chmod, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
+          import { tmpdir } from 'node:os'
+          import { dirname, isAbsolute, join, resolve } from 'node:path'
+          import { format } from 'node:util'
+          import { createNodeServiceEnvironment } from '../src/main/backend/node-service-environment'
+          import { setAppEnvironment } from '../src/shared/app-lifecycle/app-environment'
+          import type { DaemonProcessHandle } from '../src/main/daemon/launch/daemon-spawner'
+          import type { DaemonClient as Client } from '../src/main/daemon/transport/client/daemon-client'
+          import type {
+            GetSnapshotResult,
+            ListSessionsResult
+          } from '../src/main/daemon/protocol/daemon-rpc-contract'
+          
+          const delay = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms))
+          async function until(check: () => boolean | Promise<boolean>, label: string): Promise<void> {
+            const deadline = Date.now() + 10_000
+            while (Date.now() < deadline) {
+              if (await check()) return
+              await delay(25)
+            }
+            throw new Error(`Timed out: ${label}`)
+          }
+          
+          function isAlive(pid: number): boolean {
+            try {
+              process.kill(pid, 0)
+              return true
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
+              throw error
+            }
+          }
+          
+          function dataCollector(client: Client): { read(): string; dispose(): void } {
+            let output = ''
+            const dispose = client.onEvent((raw) => {
+              const event = raw as { event?: string; payload?: { data?: string } }
+              if (event.event === 'data' && typeof event.payload?.data === 'string') {
+                output += event.payload.data
+              }
+            })
+            return { read: () => output, dispose }
+          }
+          
+          async function main(): Promise<void> {
+            assert.equal(process.platform, 'linux', 'Run this reported Ubuntu workflow on Linux')
+            const expectation = process.env.DAEMON_HANDOVER_EXPECT
+            assert.ok(expectation === 'preserved' || expectation === 'replaced')
+            const rustBinary = process.env.ORCA_TERMINAL_HOST_BIN
+            assert.ok(rustBinary && isAbsolute(rustBinary), 'A real built Rust PTY host is required')
+            await access(rustBinary, constants.X_OK)
+            const appPath = resolve(process.env.DAEMON_HANDOVER_APP ?? dirname(process.argv[1]!))
+            const entryPath = join(appPath, 'daemon-entry.js')
+            await access(entryPath)
+            const profile = await mkdtemp(join(tmpdir(), 'orca-live-upgrade-'))
+            await chmod(profile, 0o700)
+            const paths = {
+              userData: profile,
+              home: join(profile, 'home'),
+              appData: join(profile, 'app-data'),
+              temp: join(profile, 'temp'),
+              downloads: join(profile, 'downloads'),
+              logs: join(profile, 'logs'),
+              exe: process.execPath
+            }
+            await Promise.all(
+              Object.entries(paths)
+                .filter(([key]) => key !== 'exe')
+                .map(([, path]) => mkdir(path, { recursive: true, mode: 0o700 }))
+            )
+            process.env.ORCA_DIAGNOSTICS_DISABLED = '1'
+            process.env.ORCA_BACKGROUND_LAUNCH = '1'
+            process.env.ORCA_USE_RUST_PTY_HOST = '1'
+            delete process.env.VITEST
+            delete process.env.ORCA_DAEMON_ENTRY_LOAD_CHECK
+            let appVersion = '1.4.297'
+            const host = createNodeServiceEnvironment({
+              getPath: (name) => paths[name],
+              getAppPath: () => appPath,
+              getVersion: () => appVersion,
+              isPackaged: () => true
+            })
+            setAppEnvironment(host.environment)
+          
+            // Import production consumers only after installing the actual Node host environment adapter.
+            const { createOutOfProcessLauncher } =
+              await import('../src/main/daemon/launch/daemon-out-of-process-launcher')
+            const { DaemonClient } = await import('../src/main/daemon/transport/client/daemon-client')
+            const { getDaemonRuntimeDir } = await import('../src/main/daemon/launch/daemon-launch-paths')
+            const { getDaemonSocketPath, getDaemonTokenPath, getDaemonPidPath } =
+              await import('../src/main/daemon/launch/daemon-spawner')
+            const { launchDaemonChild } = await import('../src/main/daemon/launch/daemon-launched-child')
+            const { readDaemonPidRecord } =
+              await import('../src/main/daemon/endpoint/identity/daemon-endpoint-incarnation')
+            const runtimeDir = getDaemonRuntimeDir()
+            const socketPath = getDaemonSocketPath(runtimeDir)
+            const tokenPath = getDaemonTokenPath(runtimeDir)
+            const pidPath = getDaemonPidPath(runtimeDir)
+            const launcher = createOutOfProcessLauncher(runtimeDir)
+            const handles: DaemonProcessHandle[] = []
+            const clients: Client[] = []
+            const daemonPids = new Set<number>()
+            const sessionId = `ordinary-shell-${randomUUID()}`
+            let incarnationId: string | undefined
+            let active: Client | undefined
+            let ptyPid = 0
+            let rustPid = 0
+            let launchOutput = ''
+            const originalWarn = console.warn
+            const originalError = console.error
+            console.warn = (...args) => {
+              launchOutput += `${format(...args)}\n`
+              originalWarn(...args)
+            }
+            console.error = (...args) => {
+              launchOutput += `${format(...args)}\n`
+              originalError(...args)
+            }
+            try {
+              handles.push(await launcher(socketPath, tokenPath))
+              const before = new DaemonClient({ socketPath, tokenPath })
+              clients.push(before)
+              active = before
+              await before.ensureConnectedWithin(5_000)
+              const oldIdentity = before.getDaemonIdentity()
+              assert.ok(oldIdentity && oldIdentity.appVersion === '1.4.297')
+              daemonPids.add(oldIdentity.pid)
+              const oldRecord = readFileSync(pidPath, 'utf8')
+              const outputBefore = dataCollector(before)
+              const created = await before.request<{ pid: number; incarnationId: string }>('createOrAttach', {
+                sessionId,
+                cols: 80,
+                rows: 24,
+                cwd: profile,
+                shellOverride: '/bin/sh',
+                terminalShellArgs: ['-i'],
+                env: { PATH: '/usr/bin:/bin', TERM: 'xterm-256color', PS1: 'HANDOVER> ' }
+              })
+              ptyPid = created.pid
+              incarnationId = created.incarnationId
+              assert.ok(ptyPid > 0 && incarnationId)
+              rustPid = JSON.parse(readFileSync(join(runtimeDir, 'pty-host-v1.pid'), 'utf8')).pid as number
+              assert.ok(rustPid > 0 && isAlive(rustPid), 'The session must use the real detached Rust host')
+              await before.request('write', {
+                sessionId,
+                data: 'export ORCA_HANDOVER_VALUE=preserved; printf "\\nBEFORE:%s\\n" "$ORCA_HANDOVER_VALUE"\n'
+              })
+              await until(() => outputBefore.read().includes('BEFORE:preserved'), 'initial shell output')
+              const snapshotBefore = await before.request<GetSnapshotResult>('getSnapshot', { sessionId })
+              assert.ok(snapshotBefore.snapshot)
+              assert.match(
+                snapshotBefore.snapshot.snapshotAnsi + snapshotBefore.snapshot.scrollbackAnsi,
+                /BEFORE:preserved/
+              )
+              outputBefore.dispose()
+              before.disconnect()
+              handles[0]!.releaseAdoptionLease?.()
+          
+              // An ordinary in-place headless upgrade changes the packaged version while keeping the profile
+              // and live terminal. The real replacement preflight must discover the stale incumbent itself.
+              appVersion = '1.4.299'
+              handles.push(await launcher(socketPath, tokenPath))
+              const after = new DaemonClient({ socketPath, tokenPath })
+              clients.push(after)
+              active = after
+              await after.ensureConnectedWithin(5_000)
+              const newIdentity = after.getDaemonIdentity()
+              assert.ok(newIdentity)
+              daemonPids.add(newIdentity.pid)
+              const newRecord = readDaemonPidRecord(pidPath)
+              assert.ok(newRecord)
+              if (expectation === 'preserved') {
+                assert.equal(newIdentity.pid, oldIdentity.pid)
+                assert.equal(newIdentity.launchNonce, oldIdentity.launchNonce)
+                assert.equal(readFileSync(pidPath, 'utf8'), oldRecord)
+                assert.match(
+                  launchOutput,
+                  /Daemon PID record path and launch nonce must be provided together/
+                )
+                assert.match(launchOutput, /Same-protocol live handover skipped; preserving incumbent/)
+              } else {
+                assert.notEqual(newIdentity.pid, oldIdentity.pid)
+                assert.notEqual(newIdentity.launchNonce, oldIdentity.launchNonce)
+                assert.equal(newIdentity.appVersion, '1.4.299')
+                assert.equal(newRecord.pid, newIdentity.pid)
+                assert.equal(newRecord.launchNonce, newIdentity.launchNonce)
+                const actualArgv = readFileSync(`/proc/${newIdentity.pid}/cmdline`, 'utf8').split('\0')
+                const stagedPidPath = actualArgv[actualArgv.indexOf('--pid-record') + 1]
+                assert.ok(stagedPidPath && /\.ho-.*\.tok\.pid$/.test(stagedPidPath))
+                assert.notEqual(stagedPidPath, pidPath)
+                await until(
+                  () => !existsSync(stagedPidPath),
+                  'successful rebind removes the staged daemon PID record'
+                )
+                await until(() => !isAlive(oldIdentity.pid), 'the retired old daemon exits')
+                assert.doesNotMatch(
+                  launchOutput,
+                  /Daemon PID record path and launch nonce must be provided together/
+                )
+              }
+              const sessions = await after.request<ListSessionsResult>('listSessions', undefined)
+              const session = sessions.sessions.find((item) => item.sessionId === sessionId)
+              assert.ok(session?.isAlive)
+              assert.equal(session.pid, ptyPid)
+              assert.equal(session.incarnationId, incarnationId)
+              const outputAfter = dataCollector(after)
+              const reattached = await after.request<{ pid: number; incarnationId: string }>(
+                'createOrAttach',
+                { sessionId, cols: 80, rows: 24, attachOnly: true }
+              )
+              assert.equal(reattached.pid, ptyPid)
+              assert.equal(reattached.incarnationId, incarnationId)
+              await after.request('write', {
+                sessionId,
+                data: 'printf "\\nAFTER:%s\\n" "$ORCA_HANDOVER_VALUE"\n'
+              })
+              await until(() => outputAfter.read().includes('AFTER:preserved'), 'retained shell environment')
+              const snapshotAfter = await after.request<GetSnapshotResult>('getSnapshot', { sessionId })
+              assert.ok(snapshotAfter.snapshot)
+              const history = snapshotAfter.snapshot.snapshotAnsi + snapshotAfter.snapshot.scrollbackAnsi
+              assert.match(history, /BEFORE:preserved/)
+              assert.match(history, /AFTER:preserved/)
+              outputAfter.dispose()
+              assert.equal(JSON.parse(readFileSync(join(runtimeDir, 'pty-host-v1.pid'), 'utf8')).pid, rustPid)
+              await until(
+                async () => !(await readdir(runtimeDir)).some((name) => /^\.ho-.*\.tok\.pid$/.test(name)),
+                'no private staged PID record remains after handover or a refused launch'
+              )
+          
+              // Exercise cleanup after PID publication with the real child entry and filesystem. A directory
+              // at the private token path makes publication fail; the canonical daemon must remain untouched.
+              const failureToken = join(runtimeDir, `.validation-${randomUUID()}.tok`)
+              await mkdir(failureToken)
+              const failurePid = `${failureToken}.pid`
+              const canonicalBeforeFailure = readFileSync(pidPath, 'utf8')
+              await assert.rejects(
+                launchDaemonChild({
+                  entryPath,
+                  forkEntryPath: entryPath,
+                  userDataPath: profile,
+                  socketPath: join(runtimeDir, '.validation-failed.sock'),
+                  tokenPath: failureToken,
+                  pidPath: failurePid,
+                  launchNonce: randomUUID(),
+                  macosLoginSessionWatch: false
+                }),
+                /Daemon exited during startup/
+              )
+              assert.equal(existsSync(failurePid), false)
+              assert.equal(readFileSync(pidPath, 'utf8'), canonicalBeforeFailure)
+              assert.ok(isAlive(newIdentity.pid) && isAlive(ptyPid) && isAlive(rustPid))
+              console.log(
+                JSON.stringify({
+                  result: 'PASS',
+                  expectation,
+                  oldDaemonPid: oldIdentity.pid,
+                  newDaemonPid: newIdentity.pid,
+                  ptyPid,
+                  rustPid,
+                  incarnationId,
+                  shellEnvironmentPreserved: true,
+                  snapshotBeforeAndAfterPreserved: true,
+                  privatePidCleaned: true,
+                  failedStartupPrivatePidCleaned: true,
+                  canonicalOwnerUnchangedOnFailure: true
+                })
+              )
+            } finally {
+              if (active?.isConnected() && incarnationId) {
+                await active
+                  .request('kill', { sessionId, expectedIncarnationId: incarnationId })
+                  .catch(() => {})
+              }
+              for (const handle of handles) handle.releaseAdoptionLease?.()
+              for (const client of clients) client.disconnect()
+              for (const handle of handles.toReversed()) await handle.shutdown().catch(() => {})
+              console.warn = originalWarn
+              console.error = originalError
+              host.runQuitHandlers()
+              await until(
+                () => [...daemonPids, ptyPid, rustPid].filter((pid) => pid > 0).every((pid) => !isAlive(pid)),
+                'fixture daemons and shell exit before removing their private profile'
+              )
+              await rm(profile, { recursive: true, force: true })
+            }
+          }
+          
+          void main().catch((error: unknown) => {
+            console.error(error)
+            process.exitCode = 1
+          })
+          
+          LIVE
+          node config/daemon-handover-build.mjs
+      - name: Exercise ordinary upgrade with live shell
+        env:
+          DAEMON_HANDOVER_EXPECT: ${{ matrix.mode }}
+        run: |
+          export ORCA_TERMINAL_HOST_BIN="$PWD/native/orca-terminal-host/target/release/orca-terminal-host"
+          timeout 180 node out/daemon-handover-proof/daemon-handover-live.cjs 2>&1 | tee "$RUNNER_TEMP/live-handover.log"
+      - name: Verify source remained unchanged
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload process and gate receipts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: daemon-handover-${{ matrix.mode }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/live-handover.log
+            ${{ runner.temp }}/changed-gate.log
+            ${{ runner.temp }}/pre-commit.log
