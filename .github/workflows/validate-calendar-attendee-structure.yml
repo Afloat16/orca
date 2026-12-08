@@ -1,0 +1,183 @@
+name: Validate calendar attendee structure
+
+on:
+  push:
+    branches: [validate/calendar-attendee-structure-60832-20261208]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  calendar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: dafeed0f430e7a7f63fe4d5132a74a2704ac29a4
+      SOURCE_TREE: feefad3af58b5d46c6abd677ab4559ca3cf3c5fd
+      PREVIOUS_SHA: f31f500f3f14e2cbee70c12af77e094518acf804
+      FEATURE_BASE_SHA: 8af07af0336cd23d53afd551b009bdd5d385ae7b
+    steps:
+      - name: Checkout exact candidate source
+        uses: actions/checkout@v6
+        with:
+          ref: dafeed0f430e7a7f63fe4d5132a74a2704ac29a4
+          fetch-depth: 3
+          persist-credentials: false
+
+      - name: Verify source identity and delta
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$PREVIOUS_SHA"
+          test "$(git rev-parse HEAD^^)" = "$FEATURE_BASE_SHA"
+          git diff --exit-code
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          const changed = execFileSync('git', ['diff', '--name-only', process.env.PREVIOUS_SHA, process.env.SOURCE_SHA], { encoding: 'utf8' }).trim().split('\n').sort()
+          assert.deepEqual(changed, [
+            'src/main/google/google-calendar-free-time.ts',
+            'src/main/google/google-calendar-named-attendees.test.ts',
+            'src/shared/google/email-address-list.ts'
+          ])
+          console.log('Verified the exact three-file calendar delta')
+          JS
+
+      - name: Install the repository toolchain and frozen dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+
+      - name: Install frozen mobile dependencies with repository lifecycle scripts
+        uses: ./.github/actions/install-mobile-dependencies
+
+      - name: Require the structure regression to reject the preceding behavior
+        run: |
+          host=src/main/google/google-calendar-free-time.ts
+          shared=src/shared/google/email-address-list.ts
+          git restore --source "$PREVIOUS_SHA" --worktree "$host" "$shared"
+          set +e
+          timeout 900 pnpm test src/shared/google/email-address-list.test.ts \
+            src/main/google/google-calendar-free-time.test.ts \
+            src/main/google/google-calendar-named-attendees.test.ts \
+            --maxWorkers=2 --reporter=json --outputFile="$RUNNER_TEMP/calendar-previous.json" \
+            > "$RUNNER_TEMP/calendar-previous.log" 2>&1
+          status=$?
+          set -e
+          git restore --source "$SOURCE_SHA" --worktree "$host" "$shared"
+          cat "$RUNNER_TEMP/calendar-previous.log"
+          test "$status" -eq 1
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'calendar-previous.json'), 'utf8'))
+          assert.equal(report.numTotalTests, 11)
+          assert.equal(report.numFailedTests, 1)
+          assert.equal(report.numPassedTests, 10)
+          assert.equal(report.numRuntimeErrorTestSuites ?? 0, 0)
+          const failed = report.testResults.flatMap(result => result.assertionResults).filter(result => result.status === 'failed')
+          assert.match(failed[0].fullName, /rejects malformed attendee structure before consulting any calendar/)
+          console.log('The unchanged structure regression rejects the preceding production behavior; ten controls pass')
+          JS
+          git diff --exit-code
+
+      - name: Require the named-attendee regression to reject the pre-feature behavior
+        run: |
+          host=src/main/google/google-calendar-free-time.ts
+          shared=src/shared/google/email-address-list.ts
+          git restore --source "$FEATURE_BASE_SHA" --worktree "$host" "$shared"
+          set +e
+          timeout 900 pnpm test src/main/google/google-calendar-named-attendees.test.ts \
+            --maxWorkers=2 --reporter=json --outputFile="$RUNNER_TEMP/calendar-original.json" \
+            > "$RUNNER_TEMP/calendar-original.log" 2>&1
+          status=$?
+          set -e
+          git restore --source "$SOURCE_SHA" --worktree "$host" "$shared"
+          cat "$RUNNER_TEMP/calendar-original.log"
+          test "$status" -eq 1
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'calendar-original.json'), 'utf8'))
+          assert.equal(report.numTotalTests, 2)
+          assert.equal(report.numFailedTests, 1)
+          assert.equal(report.numPassedTests, 1)
+          assert.equal(report.numRuntimeErrorTestSuites ?? 0, 0)
+          const failed = report.testResults.flatMap(result => result.assertionResults).filter(result => result.status === 'failed')
+          assert.match(failed[0].fullName, /checks the mailbox in a named attendee and removes the named account itself/)
+          console.log('The unchanged named-attendee regression rejects the pre-feature production behavior')
+          JS
+          git diff --exit-code
+
+      - name: Verify current calendar behavior and existing address-list controls
+        run: |
+          timeout 900 pnpm test src/shared/google/email-address-list.test.ts \
+            src/main/google/google-calendar-free-time.test.ts \
+            src/main/google/google-calendar-named-attendees.test.ts \
+            --maxWorkers=2 --reporter=json --outputFile="$RUNNER_TEMP/calendar-current.json" \
+            | tee "$RUNNER_TEMP/calendar-current.log"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'calendar-current.json'), 'utf8'))
+          assert.equal(report.numFailedTests, 0)
+          assert.equal(report.numRuntimeErrorTestSuites ?? 0, 0)
+          assert.equal(report.numPassedTests, 11)
+          console.log('Current calendar and existing address-list controls:', report.numPassedTests, 'passed')
+          JS
+
+      - name: Run the original required changed-code gate
+        run: |
+          timeout 900 pnpm check:changed --base="$PREVIOUS_SHA" --maxWorkers=2 --timeout=15 \
+            | tee "$RUNNER_TEMP/calendar-check-changed.log"
+
+      - name: Execute the real pre-commit hook on the candidate delta
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name Afloat
+          git config user.email ShuffleMonkey@163.com
+          git reset --soft "$PREVIOUS_SHA"
+          git commit -m 'fix(calendar): validate attendee structure before normalization' \
+            | tee "$RUNNER_TEMP/calendar-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$PREVIOUS_SHA"
+          git diff --exit-code
+          git diff --cached --exit-code
+          git checkout --detach "$SOURCE_SHA"
+
+      - name: Verify unchanged source after checks
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+
+      - name: Upload regression and gate receipts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: calendar-attendee-structure-60832
+          path: |
+            ${{ runner.temp }}/calendar-previous.json
+            ${{ runner.temp }}/calendar-previous.log
+            ${{ runner.temp }}/calendar-original.json
+            ${{ runner.temp }}/calendar-original.log
+            ${{ runner.temp }}/calendar-current.json
+            ${{ runner.temp }}/calendar-current.log
+            ${{ runner.temp }}/calendar-check-changed.log
+            ${{ runner.temp }}/calendar-pre-commit.log
+          retention-days: 7
+          if-no-files-found: warn
