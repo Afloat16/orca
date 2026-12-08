@@ -1,0 +1,101 @@
+name: Validate Orca contribution candidates
+
+on:
+  push:
+    branches: [validate/batch2-orca-required-20261208]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-orca-required-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  changed:
+    name: ${{ matrix.slug }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include: [{"slug":"qoder-cn-history","source":"c3fbcc5f40fcd0b6eccbb522aa914bf80a0da995","tree":"95c69f3be27701a1c08fd812dab7ba65947fe3ba","base":"f919565bf5ecab2596dbfb01ad602712b67b7420","files":["src/main/ai-vault-search/indexing/session-search-index-consumer.ts","src/main/ai-vault/discovery/session-scanner-agent-sources.ts","src/main/ai-vault/parse-cache/session-resume-state-factories.ts","src/main/ai-vault/parsing/session-scanner-agent-parser.ts","src/main/ai-vault/scan-service/session-scanner-service-env.ts","src/main/ai-vault/scanner-fixtures/session-scanner-test-fixtures.ts","src/main/ai-vault/scanners/qoder/session-scanner-qoder-parser.ts","src/main/ai-vault/scope/session-scope-cwd.ts","src/main/ai-vault/session-scanner-types.ts","src/main/native-chat/agent-session-journal/history-import/adopted-source-folder.ts","src/main/native-chat/agent-session-journal/history-import/adopted-transcript-source.ts","src/main/native-chat/agent-session-journal/history-import/journal-legacy-import.ts","src/main/native-chat/agent-session-journal/history-import/journal-qoder-cn-import.ts","src/main/native-chat/agent-session-journal/history-import/journal-record-id-import.ts","src/main/qoder-cn/qoder-cn-acp-launch-spec.ts","src/main/qoder-cn/qoder-cn-history.test.ts","src/main/qoder-cn/qoder-cn-transcript-import.ts","src/shared/agent-session/capabilities/structured-agent-session-surface-capabilities.ts","src/shared/agent-session/view/structured-agent-cli-conversation-adoption.ts","src/shared/ai-vault/contracts/ai-vault-types.ts","src/shared/ai-vault/resume/ai-vault-resume-command.ts","src/shared/ai-vault/resume/ai-vault-resume-path.ts","src/shared/ai-vault/resume/ai-vault-resume-startup.ts","src/shared/ai-vault/session-display/ai-vault-session-log-resource.ts"]},{"slug":"precheck-stdin-eof","source":"b5e513cfc1e48a7653bb79787898917c4c567574","tree":"d094456e1e6732c5ffafbd7656a3a3dc3fad098d","base":"8af07af0336cd23d53afd551b009bdd5d385ae7b","files":["src/main/automations/dispatch/precheck-runner.ts"]},{"slug":"precheck-ssh-utf8","source":"293929e90634b013f3508c3b695ac4a7b7cededf","tree":"3c37bbaac62d74408b50e0f811a2988d9c75d9ec","base":"8af07af0336cd23d53afd551b009bdd5d385ae7b","files":["src/main/automations/dispatch/precheck-runner.ts","src/main/automations/dispatch/precheck-ssh-utf8.test.ts"]},{"slug":"jira-assignable-window","source":"f5309882e8ceef09dbfc97cadc1640d75c8251e7","tree":"847ed119eca547d2235dd9e6317a302f844ed061","base":"8af07af0336cd23d53afd551b009bdd5d385ae7b","files":["src/main/jira/jira-issue-create-metadata.ts"]},{"slug":"orcad-installed-browser-driver","source":"368dc6ebeb7c8566f967f1f08e714f8f0feafd11","tree":"57eb7e4ec7d5dc0b28d845e09f9c81c2117ee209","base":"f919565bf5ecab2596dbfb01ad602712b67b7420","files":["src/main/orcad/browser-providers/orcad-agent-browser-binary.ts"]},{"slug":"omp-npm-update","source":"f6f62a87db0755891306c9ca002f8c20a7944dea","tree":"f47ca2c275c280e34f63023e735659b1adef4a20","base":"f919565bf5ecab2596dbfb01ad602712b67b7420","files":["src/main/agent-cli-update/agent-cli-update-agents.ts"]},{"slug":"dsh-torn-history-cache","source":"31253cd68e49359597e085f18deca549781fde73","tree":"1c2a546c6be9ef8c9226131baf0ec2bb8fe616e9","base":"f919565bf5ecab2596dbfb01ad602712b67b7420","files":["src/main/ai-vault/scanners/dsh/session-scanner-dsh.test.ts","src/main/ai-vault/transcripts/session-transcript-reader.ts"]},{"slug":"docs-link-label-formatting","source":"16f65eff4b097287f8cb5adb87e7799c126d505b","tree":"cb59f9b29be22d3e8719061d0ddec7e11dffb227","base":"8af07af0336cd23d53afd551b009bdd5d385ae7b","files":["src/main/google/google-docs-markdown.ts","src/main/google/google-docs-markdown-link-label.test.ts"]},{"slug":"integration-registry-publication","source":"cea81fcf7a91ae33397aee8193af5e571e3553d3","tree":"fe997b7e26f99aff2a2682f03049f529e4f3d553","base":"8af07af0336cd23d53afd551b009bdd5d385ae7b","files":["src/main/linear/accounts/linear-workspace-registry.ts","src/main/jira/site-credential-store.ts"]}]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: ${{ matrix.source }}
+      SOURCE_TREE: ${{ matrix.tree }}
+      BASE_SHA: ${{ matrix.base }}
+      EXPECTED_FILES: ${{ toJson(matrix.files) }}
+    steps:
+      - name: Checkout exact contribution
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.source }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify contribution identity and scope
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git diff --exit-code
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          const actual = execFileSync('git', ['diff', '--name-only', process.env.BASE_SHA, process.env.SOURCE_SHA], { encoding: 'utf8' }).trim().split('\n').sort()
+          assert.deepEqual(actual, JSON.parse(process.env.EXPECTED_FILES).sort())
+          JS
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Run required repository changed-code gate
+        run: |
+          timeout 1200 pnpm check:changed --base="$BASE_SHA" --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/changed-gate.log"
+      - name: Verify Qoder registration and resume guards
+        if: matrix.slug == 'qoder-cn-history'
+        run: |
+          timeout 300 pnpm test src/main/qoder-cn/qoder-cn-acp-launch-spec.test.ts --maxWorkers=2 | tee "$RUNNER_TEMP/qoder-registration.log"
+      - name: Execute original pre-commit hook
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name Afloat16
+          git config user.email 132809511+Afloat16@users.noreply.github.com
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: verify original contribution hook" | tee "$RUNNER_TEMP/pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Verify unchanged source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload validation receipts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.slug }}-gate
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/changed-gate.log
+            ${{ runner.temp }}/pre-commit.log
+            ${{ runner.temp }}/qoder-registration.log
