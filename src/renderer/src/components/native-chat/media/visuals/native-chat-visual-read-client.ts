@@ -88,7 +88,7 @@ export function nativeChatVisualImageCall(
     } catch (error) {
       // Older strict hosts cannot promise literal ampersands; refuse this image without guessing.
       if (params.literalAmpersands === true && hasRuntimeRpcErrorCode(error, 'invalid_argument')) {
-        return { ok: false, error: 'unavailable' }
+        return { ok: false, error: 'unsupported_source' }
       }
       return hasRuntimeRpcErrorCode(error, 'method_not_found') ? 'unsupported' : 'unreachable'
     }

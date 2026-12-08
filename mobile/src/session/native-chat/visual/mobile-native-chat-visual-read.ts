@@ -159,7 +159,7 @@ function imageCall(source: MobileNativeChatVisualSource): NativeChatVisualImageC
       params.literalAmpersands === true &&
       response.error.code === 'invalid_argument'
     ) {
-      return { ok: false, error: 'unavailable' }
+      return { ok: false, error: 'unsupported_source' }
     }
     if (
       !response.ok &&

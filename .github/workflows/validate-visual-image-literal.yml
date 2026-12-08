@@ -17,15 +17,15 @@ jobs:
       run:
         shell: bash
     env:
-      SOURCE_SHA: 1cc0bcd0fe810654886273346233cfaf5b28d77b
-      SOURCE_TREE: c022c7477c85cad181d1661e4a298a51bc57fe52
+      SOURCE_SHA: 3b22762dc1051008bebb8701836e74fdb141e17d
+      SOURCE_TREE: c4a8f65c37965dee50769aca2f07693a87b7c654
       PREVIOUS_SHA: a98e444adbe2edc5ee972ba6363202e3db85a05f
       ORCA_BACKGROUND_LAUNCH: '1'
     steps:
       - name: Checkout exact candidate source
         uses: actions/checkout@v6
         with:
-          ref: 1cc0bcd0fe810654886273346233cfaf5b28d77b
+          ref: 3b22762dc1051008bebb8701836e74fdb141e17d
           fetch-depth: 2
           persist-credentials: false
 
