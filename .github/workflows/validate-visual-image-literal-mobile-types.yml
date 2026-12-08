@@ -1,0 +1,78 @@
+name: Validate literal visual image mobile types
+
+on:
+  push:
+    branches:
+      - validate/visual-image-literal-types-60663-20261208
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mobile-types:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      SOURCE_SHA: 3b22762dc1051008bebb8701836e74fdb141e17d
+      SOURCE_TREE: c4a8f65c37965dee50769aca2f07693a87b7c654
+      ORCA_BACKGROUND_LAUNCH: '1'
+    steps:
+      - name: Checkout exact candidate source
+        uses: actions/checkout@v6
+        with:
+          ref: 3b22762dc1051008bebb8701836e74fdb141e17d
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify source identity
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+
+      - name: Install the repository toolchain and frozen dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+
+      - name: Install frozen mobile dependencies with repository lifecycle scripts
+        uses: ./.github/actions/install-mobile-dependencies
+
+      - name: Run the original mobile production typecheck
+        working-directory: mobile
+        run: |
+          timeout 900 node ../config/scripts/typecheck/project-execution/run-typecheck-projects-in-parallel.mjs \
+            --compiler=bun --bun-threads=2 --project=mobile/tsconfig.json \
+            | tee "$RUNNER_TEMP/images-mobile-typecheck.log"
+
+      - name: Run the original mobile test typecheck ratchet
+        working-directory: mobile
+        run: |
+          timeout 900 node scripts/check-tests-typecheck-ratchet.mjs \
+            | tee "$RUNNER_TEMP/images-mobile-test-ratchet.log"
+
+      - name: Verify unchanged source after checks
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+
+      - name: Upload mobile typecheck receipts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: visual-image-literal-mobile-types-60663
+          path: |
+            ${{ runner.temp }}/images-mobile-typecheck.log
+            ${{ runner.temp }}/images-mobile-test-ratchet.log
+          retention-days: 7
+          if-no-files-found: warn
