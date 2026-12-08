@@ -31,7 +31,6 @@ jobs:
       AVIF_VISUAL_EXPECT: ${{ matrix.case }}
       SOURCE_SHA: ${{ matrix.source }}
       SOURCE_TREE: ${{ matrix.tree }}
-      AVIF_SAMPLE_PATH: ${{ runner.temp }}/orca-drupal-avif-sample.avif
     steps:
       - name: Checkout exact source
         uses: actions/checkout@v6
@@ -41,6 +40,7 @@ jobs:
           persist-credentials: false
       - name: Verify source and install isolated UI tools
         run: |
+          printf 'AVIF_SAMPLE_PATH=%s/orca-drupal-avif-sample.avif\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
           git diff --exit-code
