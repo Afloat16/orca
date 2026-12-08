@@ -1,0 +1,233 @@
+name: Verify Jira description mapping
+
+on:
+  push:
+    branches: [validate/batch2-jira-description-20261208]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    name: ${{ matrix.mode }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - mode: unmapped
+            source: 8af07af0336cd23d53afd551b009bdd5d385ae7b
+            tree: fb36dd0063e7a428bed223c60339a685d331bbe9
+          - mode: mapped
+            source: 15ad2fcc9cf8cad11c44f5a2dbf3215e63d3197c
+            tree: a359fb251255b12d58a1622ecba01dcf47520763
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: ${{ matrix.source }}
+      SOURCE_TREE: ${{ matrix.tree }}
+      BASE_SHA: 8af07af0336cd23d53afd551b009bdd5d385ae7b
+      VITE_JIRA_DESCRIPTION_EXPECT: ${{ matrix.mode }}
+      EXPECTED_FILES: '["skill-guides/orca-jira.md","src/cli/discovery/command-scoped-flag-help.ts","src/cli/jira/jira-handler-group.ts","src/cli/jira/jira.ts","src/cli/skills/bundled-skill-guides.ts","src/cli/specs/jira.ts","src/main/jira/client.ts","src/main/jira/jira-description-field.ts","src/main/jira/jira-issue-create-metadata.ts","src/main/jira/jira-issue-mapping.ts","src/main/jira/jira-issue-media.ts","src/main/jira/jira-issue-mutations.ts","src/main/jira/jira-issue-read.ts","src/main/jira/site-credential-store.ts","src/main/runtime/construction/lazy-edge-command-bindings.ts","src/main/runtime/integrations/jira/runtime-jira-commands.ts","src/main/runtime/rpc/callers/teammate-method-classes.json","src/main/runtime/rpc/methods/integrations/jira/jira-connection-methods.ts","src/main/runtime/rpc/methods/integrations/jira/jira.ts","src/renderer/src/components/task-page/jira/creation/IssueDialog.tsx","src/renderer/src/components/task-page/jira/creation/task-page-jira-create-fields.ts","src/renderer/src/components/task-page/jira/creation/use-task-page-jira-creation-projects.ts","src/shared/jira/jira-description-field.ts","src/shared/jira/jira-types.ts","src/shared/rpc-contract/jira/jira-params.ts","src/shared/rpc-contract/rpc-params-catalog.generated.ts"]'
+    steps:
+      - name: Checkout exact contribution or baseline
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.source }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify source and scope
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git diff --exit-code
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          const actual = execFileSync('git', ['diff', '--name-only', process.env.BASE_SHA, 'HEAD'], { encoding: 'utf8' }).trim().split('\n').filter(Boolean).sort()
+          const expected = process.env.SOURCE_SHA === process.env.BASE_SHA ? [] : JSON.parse(process.env.EXPECTED_FILES).sort()
+          assert.deepEqual(actual, expected)
+          JS
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: matrix.mode == 'mapped'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Run required candidate gate
+        if: matrix.mode == 'mapped'
+        run: |
+          timeout 1200 pnpm check:changed --base="$BASE_SHA" --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/jira-changed-gate.log"
+      - name: Execute original candidate pre-commit hook
+        if: matrix.mode == 'mapped'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name Afloat16
+          git config user.email 132809511+Afloat16@users.noreply.github.com
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: verify Jira contribution hook" | tee "$RUNNER_TEMP/jira-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Prepare actual component and state-hook fixture
+        run: |
+          cat > src/renderer/src/components/task-page/jira/creation/JiraDescriptionReview.fixture.tsx <<'FIXTURE'
+          // External review fixture, not a repository test. Use the normal fixture I18n/theme providers.
+          import { useRef, useState } from 'react'
+          import { TaskPageJiraIssueDialog } from '@/components/task-page/jira/creation/IssueDialog'
+          import { useTaskPageJiraCreationProjects } from '@/components/task-page/jira/creation/use-task-page-jira-creation-projects'
+          import { PortalContainerContext } from '@/components/ui/portal-container-context'
+          
+          const project = { id: '10001', key: 'VET', name: 'Vehicle', siteId: 'fixture-site' }
+          const type = { id: '1', name: 'Bug' }
+          const description = 'Cannot start the application.\n\nOpen the project, then click Run.'
+          
+          export function JiraDescriptionFieldReview({ filled = true }) {
+            const [box, setBox] = useState(null)
+            const [body, setBody] = useState(filled ? description : '')
+            const [title, setTitle] = useState('Application fails to start')
+            const [projectId, setProjectId] = useState(null)
+            const [typeId, setTypeId] = useState('1')
+            const [projectOpen, setProjectOpen] = useState(false)
+            const [projectQuery, setProjectQuery] = useState('')
+            const [commandValue, setCommandValue] = useState('')
+            const [customFieldValues, setCustomFieldValues] = useState({})
+            const [open, setOpen] = useState(true)
+            const inputRef = useRef(null)
+            // The API control script produces this field record from actual listCreateFields.
+            // Before the feature, isDescription is absent; the old renderer ignores this new flag too.
+            const fields = [{ key: 'customfield_22102', name: 'Issue details', required: true, isDescription: import.meta.env.VITE_JIRA_DESCRIPTION_EXPECT === 'mapped', schema: { type: 'string', custom: 'com.atlassian.jira.plugin.system.customfieldtypes:textarea' } }]
+            const model = useTaskPageJiraCreationProjects({
+              settings: { activeRuntimeEnvironmentId: null },
+              jiraTaskSourceContext: { kind: 'local' },
+              providerRuntimeContextKey: 'jira-description-review',
+              availableJiraIssueTypes: [type],
+              availableJiraProjects: [project],
+              jiraCreateFields: fields,
+              newJiraIssueBody: body,
+              setNewJiraIssueBody: setBody,
+              newJiraIssueTitle: title,
+              handleNewJiraIssueTitleChange: setTitle,
+              newJiraIssueCustomFieldValues: customFieldValues,
+              setNewJiraIssueCustomFieldValues: setCustomFieldValues,
+              newJiraIssueProjectComboboxOpen: projectOpen,
+              setNewJiraIssueProjectComboboxOpen: setProjectOpen,
+              newJiraIssueProjectId: projectId,
+              setNewJiraIssueProjectId: setProjectId,
+              newJiraIssueProjectQuery: projectQuery,
+              setNewJiraIssueProjectQuery: setProjectQuery,
+              newJiraIssueProjectCommandValue: commandValue,
+              setNewJiraIssueProjectCommandValue: setCommandValue,
+              newJiraIssueProjectSearchInputRef: inputRef,
+              newJiraIssueTypeId: typeId,
+              setNewJiraIssueTypeId: setTypeId,
+              selectedJiraSiteId: 'fixture-site',
+              newJiraIssueOpen: open,
+              setNewJiraIssueOpen: setOpen,
+              newJiraIssueSubmitting: false,
+              newJiraIssueSummaryAvailable: false,
+              newJiraIssueSummaryGenerating: false,
+              newJiraIssueSummaryError: null,
+              jiraIssueTypesLoading: false,
+              jiraCreateFieldsLoading: false,
+              jiraCreateFieldsError: null,
+              submitShortcutLabel: 'Ctrl+Enter',
+              // The fixture verifies rendering/required-body gating; it never sends a Jira mutation.
+              handleCreateNewJiraIssue: async () => {}
+            })
+            return <div ref={setBox} className="relative h-[720px] w-[760px] translate-x-0 bg-background">
+              {box ? <PortalContainerContext.Provider value={box}><TaskPageJiraIssueDialog model={model} /></PortalContainerContext.Provider> : null}
+            </div>
+          }
+          
+          import { defineFixture } from '@/component-fixtures/component-fixture'
+          
+          const mapped = import.meta.env.VITE_JIRA_DESCRIPTION_EXPECT === 'mapped'
+          async function verifyFixture(frame, filled) {
+            const body = frame.querySelector('textarea[placeholder="What\'s going on?"]')
+            const create = [...frame.querySelectorAll('button')].find(button => button.textContent.trim() === 'Create issue')
+            if (!body || !create) throw new Error('Actual Jira dialog controls did not render')
+            const duplicate = frame.querySelector('input[placeholder="Enter Issue details"]')
+            if (Boolean(duplicate) !== !mapped) throw new Error('Unexpected separate custom description input')
+            if (create.disabled !== (!mapped || !filled)) throw new Error('Required body state does not control creation')
+            if (mapped && body.getAttribute('aria-required') !== 'true') throw new Error('Mapped required body lacks required semantics')
+            if (mapped && filled) {
+              const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set
+              const edit = async value => {
+                setValue.call(body, value)
+                body.dispatchEvent(new Event('input', { bubbles: true }))
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+              }
+              await edit('')
+              if (!create.disabled) throw new Error('Clearing the mapped body must disable Create issue')
+              await edit(description)
+              if (create.disabled) throw new Error('Restoring the mapped body must enable Create issue')
+            }
+          }
+          export const filled = defineFixture({
+            width: 760,
+            render: () => <JiraDescriptionFieldReview filled />,
+            interact: frame => verifyFixture(frame, true)
+          })
+          export const empty = defineFixture({
+            width: 760,
+            render: () => <JiraDescriptionFieldReview filled={false} />,
+            interact: frame => verifyFixture(frame, false)
+          })
+          
+          FIXTURE
+          if browser_path="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"; then
+            echo "ORCA_FIXTURES_BROWSER=$browser_path" >> "$GITHUB_ENV"
+            "$browser_path" --version
+          else
+            pnpm exec playwright install chromium-headless-shell
+          fi
+      - name: Verify body validation and capture both themes
+        run: |
+          timeout 300 pnpm fixtures:shot task-page/jira/creation/JiraDescriptionReview --theme both --out "$RUNNER_TEMP/jira-visual" --json | tee "$RUNNER_TEMP/jira-fixtures.json"
+          python3 - <<'PY'
+          import base64, os, pathlib
+          files = sorted(pathlib.Path(os.environ["RUNNER_TEMP"], "jira-visual").glob("*.png"))
+          if len(files) != 4:
+              raise RuntimeError(f"Expected 4 actual-renderer captures, got {len(files)}")
+          for path in files:
+              encoded = base64.b64encode(path.read_bytes()).decode()
+              print("SCREENSHOT_BEGIN " + path.name)
+              for offset in range(0, len(encoded), 2048):
+                  print(encoded[offset:offset+2048])
+              print("SCREENSHOT_END " + path.name)
+          PY
+      - name: Stop headless fixture server and verify source
+        if: always()
+        run: |
+          pnpm fixtures:shot --stop || true
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload renderer and gate proof
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: jira-description-${{ matrix.mode }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/jira-visual/
+            ${{ runner.temp }}/jira-fixtures.json
+            ${{ runner.temp }}/jira-changed-gate.log
+            ${{ runner.temp }}/jira-pre-commit.log
