@@ -8,21 +8,25 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   calendar:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
       ORCA_BACKGROUND_LAUNCH: '1'
-      SOURCE_SHA: 58eda0a4275511b9faeae88e51c06a93711c68de
-      SOURCE_TREE: a1904d202c392b0889a343e18ce541e41aacef89
+      SOURCE_SHA: 8ae1c87f350c8ecaaf6b873304dcb76e8cb48446
+      SOURCE_TREE: 4f4af2981ec0959872a78e196d5bb18b6e94cee3
       PREVIOUS_SHA: f31f500f3f14e2cbee70c12af77e094518acf804
       FEATURE_BASE_SHA: 8af07af0336cd23d53afd551b009bdd5d385ae7b
     steps:
       - name: Checkout exact candidate source
         uses: actions/checkout@v6
         with:
-          ref: 58eda0a4275511b9faeae88e51c06a93711c68de
+          ref: 8ae1c87f350c8ecaaf6b873304dcb76e8cb48446
           fetch-depth: 3
           persist-credentials: false
 

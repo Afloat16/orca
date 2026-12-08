@@ -223,7 +223,9 @@ export function validatedMailboxAddress(entry: string): string | null {
     }
     if (raw.trimStart().startsWith('@')) {
       const route =
-        /^\s*@(?:\[[^\]\s@<>]+\]|[^\s@<>()[\],;:]+)(?:\s*,\s*@(?:\[[^\]\s@<>]+\]|[^\s@<>()[\],;:]+))*\s*:/.exec(raw)
+        /^\s*@(?:\[[^\]\s@<>]+\]|[^\s@<>()[\],;:]+)(?:\s*,\s*@(?:\[[^\]\s@<>]+\]|[^\s@<>()[\],;:]+))*\s*:/.exec(
+          raw
+        )
       if (!route) {
         return null
       }
