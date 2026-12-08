@@ -1,0 +1,165 @@
+name: Validate Sheets numeric key round trips
+
+on:
+  push:
+    branches:
+      - validate/sheets-signed-keys-60852-20261208
+
+permissions:
+  contents: read
+
+jobs:
+  sheets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      SOURCE_SHA: bb0a09147d91f5dd7496ba4fd90d65507d3d0e4b
+      SOURCE_TREE: ce0f75c5522faf3acf260bf7bae5f1da87b5e7c7
+      PREVIOUS_SHA: 453f8bc33e22fa9d620abb9303613bd090602582
+      PR_BASE_SHA: 8af07af0336cd23d53afd551b009bdd5d385ae7b
+      ORCA_BACKGROUND_LAUNCH: '1'
+    steps:
+      - name: Checkout exact candidate source
+        uses: actions/checkout@v6
+        with:
+          ref: bb0a09147d91f5dd7496ba4fd90d65507d3d0e4b
+          fetch-depth: 3
+          persist-credentials: false
+
+      - name: Verify source identity and exact delta
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$PREVIOUS_SHA"
+          git diff --exit-code
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          const files = execFileSync('git', ['diff', '--name-only', process.env.PREVIOUS_SHA, 'HEAD'], { encoding: 'utf8' }).trim().split('\n')
+          assert.deepEqual(files, [
+            'src/main/google/google-sheets-upsert-numeric-keys.test.ts',
+            'src/main/google/google-sheets.ts'
+          ])
+          JS
+
+      - name: Install the repository toolchain and frozen dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+
+      - name: Require the unchanged round-trip regressions to reject the previous source
+        run: |
+          source=src/main/google/google-sheets.ts
+          regression=src/main/google/google-sheets-upsert-numeric-keys.test.ts
+          tests_before="$(git hash-object "$regression")"
+          trap 'git restore --source "$SOURCE_SHA" --worktree "$source"' EXIT
+          git show "$PREVIOUS_SHA:$source" > "$source"
+          set +e
+          timeout 900 pnpm test "$regression" \
+            src/main/google/google-sheets-upsert-duplicate-input.test.ts \
+            src/main/google/google-sheets-signed-numbers.test.ts --maxWorkers=2 \
+            --reporter=json --outputFile="$RUNNER_TEMP/sheets-old.json" \
+            > "$RUNNER_TEMP/sheets-old.log" 2>&1
+          status=$?
+          set -e
+          git restore --source "$SOURCE_SHA" --worktree "$source"
+          trap - EXIT
+          cat "$RUNNER_TEMP/sheets-old.log"
+          test "$status" -eq 1
+          test "$(git hash-object "$regression")" = "$tests_before"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'sheets-old.json'), 'utf8'))
+          assert.equal(report.numTotalTests, 4)
+          assert.equal(report.numFailedTests, 2)
+          assert.equal(report.numPassedTests, 2)
+          assert.equal(report.numRuntimeErrorTestSuites ?? 0, 0)
+          const failed = report.testResults.flatMap(result => result.assertionResults).filter(result => result.status === 'failed')
+          assert.equal(failed.length, 2)
+          const messages = failed.flatMap(test => test.failureMessages).join('\n')
+          assert.match(messages, /Updated 3, added 3/)
+          assert.match(messages, /Updated 0, added 1/)
+          console.log('The unchanged round-trip regressions expose duplicate additions on the previous source; both existing controls pass')
+          JS
+          git diff --exit-code
+
+      - name: Verify current Sheets round trips and existing controls
+        run: |
+          timeout 900 pnpm test src/main/google/google-sheets-upsert-numeric-keys.test.ts \
+            src/main/google/google-sheets-upsert-duplicate-input.test.ts \
+            src/main/google/google-sheets-signed-numbers.test.ts --maxWorkers=2 \
+            --reporter=json --outputFile="$RUNNER_TEMP/sheets-new.json" \
+            | tee "$RUNNER_TEMP/sheets-new.log"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'sheets-new.json'), 'utf8'))
+          assert.equal(report.numTotalTests, 4)
+          assert.equal(report.numFailedTests, 0)
+          assert.equal(report.numPassedTests, 4)
+          assert.equal(report.numRuntimeErrorTestSuites ?? 0, 0)
+          console.log('Current Sheets round-trip and escaping suites: 4 passed')
+          JS
+
+      - name: Run the original changed-code gate for the complete PR delta
+        run: |
+          timeout 900 pnpm check:changed --base="$PR_BASE_SHA" --maxWorkers=2 --timeout=15 \
+            | tee "$RUNNER_TEMP/sheets-check-changed.log"
+
+      - name: Build the production main target
+        env:
+          ORCA_ELECTRON_VITE_TARGET: main
+        run: |
+          timeout 900 pnpm run build:electron-vite --config config/electron-vite-target.config.cts --ignoreConfigWarning \
+            | tee "$RUNNER_TEMP/sheets-main-build.log"
+
+      - name: Execute the real pre-commit hook on the exact candidate delta
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name Afloat
+          git config user.email ShuffleMonkey@163.com
+          git reset --soft "$PREVIOUS_SHA"
+          git commit -m 'fix(sheets): preserve numeric string upsert keys' \
+            | tee "$RUNNER_TEMP/sheets-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$PREVIOUS_SHA"
+          git diff --exit-code
+          git diff --cached --exit-code
+          git checkout --detach "$SOURCE_SHA"
+
+      - name: Verify unchanged source after checks
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+
+      - name: Upload regression and gate receipts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sheets-signed-keys-60852
+          path: |
+            ${{ runner.temp }}/sheets-old.json
+            ${{ runner.temp }}/sheets-old.log
+            ${{ runner.temp }}/sheets-new.json
+            ${{ runner.temp }}/sheets-new.log
+            ${{ runner.temp }}/sheets-check-changed.log
+            ${{ runner.temp }}/sheets-main-build.log
+            ${{ runner.temp }}/sheets-pre-commit.log
+          retention-days: 7
+          if-no-files-found: warn
