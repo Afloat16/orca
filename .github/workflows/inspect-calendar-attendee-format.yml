@@ -1,0 +1,41 @@
+name: Inspect calendar formatter output
+on:
+  push:
+    branches: [validate/calendar-attendee-format-60832-20261208]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  format:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+    steps:
+      - name: Checkout the exact source
+        uses: actions/checkout@v6
+        with:
+          ref: 58eda0a4275511b9faeae88e51c06a93711c68de
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Install the repository's frozen formatter
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: none
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Read the exact formatter output
+        run: |
+          test "$(git rev-parse HEAD)" = 58eda0a4275511b9faeae88e51c06a93711c68de
+          pnpm exec oxfmt --write src/shared/google/email-address-list.ts
+          git diff --no-ext-diff -- src/shared/google/email-address-list.ts
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+          console.log('FORMATTED_SOURCE_JSON=' + JSON.stringify(readFileSync('src/shared/google/email-address-list.ts', 'utf8')))
+          JS
+          git restore --worktree src/shared/google/email-address-list.ts
+          git diff --exit-code
+          test "$(git rev-parse HEAD)" = 58eda0a4275511b9faeae88e51c06a93711c68de
