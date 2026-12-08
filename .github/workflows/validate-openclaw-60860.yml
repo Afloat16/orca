@@ -22,22 +22,22 @@ jobs:
     timeout-minutes: 35
     env:
       ORCA_BACKGROUND_LAUNCH: '1'
-      SOURCE_SHA: 35359da7e1bbd9b11307ff9b828644bfab6d2fe3
-      SOURCE_TREE: 4c58fed0a0b55731e51d90a01c249955b121ea3f
+      SOURCE_SHA: 584b43931612a047f86628f5993c57fbb7baa067
+      SOURCE_TREE: 96d3f1575c61c4695716b31f0ebb56f247a7e5df
       BASE_SHA: 8af07af0336cd23d53afd551b009bdd5d385ae7b
     steps:
       - name: Checkout exact candidate source
         uses: actions/checkout@v6
         with:
-          ref: 35359da7e1bbd9b11307ff9b828644bfab6d2fe3
-          fetch-depth: 3
+          ref: 584b43931612a047f86628f5993c57fbb7baa067
+          fetch-depth: 4
           persist-credentials: false
 
       - name: Verify candidate source identity and scope
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
-          test "$(git rev-parse HEAD^^)" = "$BASE_SHA"
+          test "$(git rev-parse HEAD^^^)" = "$BASE_SHA"
           git diff --exit-code
           node --input-type=module <<'JS'
           import assert from 'node:assert/strict'
