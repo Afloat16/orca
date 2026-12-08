@@ -17,15 +17,15 @@ jobs:
       run:
         shell: bash
     env:
-      SOURCE_SHA: 3b22762dc1051008bebb8701836e74fdb141e17d
-      SOURCE_TREE: c4a8f65c37965dee50769aca2f07693a87b7c654
+      SOURCE_SHA: fa1e7e350ddfd271adc7ceb632c556a2939b5c19
+      SOURCE_TREE: 3fda0815ee96919d82a17c78a4812c5438dbdcc4
       PREVIOUS_SHA: a98e444adbe2edc5ee972ba6363202e3db85a05f
       ORCA_BACKGROUND_LAUNCH: '1'
     steps:
       - name: Checkout exact candidate source
         uses: actions/checkout@v6
         with:
-          ref: 3b22762dc1051008bebb8701836e74fdb141e17d
+          ref: fa1e7e350ddfd271adc7ceb632c556a2939b5c19
           fetch-depth: 2
           persist-credentials: false
 
@@ -38,7 +38,7 @@ jobs:
           import assert from 'node:assert/strict'
           import { execFileSync } from 'node:child_process'
           const files = execFileSync('git', ['diff', '--name-only', process.env.PREVIOUS_SHA, 'HEAD'], { encoding: 'utf8' }).trim().split('\n')
-          assert.deepEqual(files, ["mobile/src/session/native-chat/visual/mobile-native-chat-visual-read.test.ts","mobile/src/session/native-chat/visual/mobile-native-chat-visual-read.ts","src/main/native-chat/conversation-files/native-chat-visual-image-read.test.ts","src/main/native-chat/conversation-files/native-chat-visual-image-read.ts","src/renderer/src/components/native-chat/media/visuals/native-chat-visual-image-call.test.ts","src/renderer/src/components/native-chat/media/visuals/native-chat-visual-read-client.ts","src/shared/native-chat/visuals/native-chat-visual-image-entities.test.ts","src/shared/native-chat/visuals/native-chat-visual-image-loading.ts","src/shared/native-chat/visuals/native-chat-visual-images.ts","src/shared/rpc-contract/structured-agent-session/agent-session-visual-params.ts"])
+          assert.deepEqual(files, ["config/localization-coverage-allowlist.json","config/mobile-localization-coverage-allowlist.json","mobile/src/session/native-chat/visual/mobile-native-chat-visual-read.test.ts","mobile/src/session/native-chat/visual/mobile-native-chat-visual-read.ts","src/main/native-chat/conversation-files/native-chat-visual-image-read.test.ts","src/main/native-chat/conversation-files/native-chat-visual-image-read.ts","src/renderer/src/components/native-chat/media/visuals/native-chat-visual-image-call.test.ts","src/renderer/src/components/native-chat/media/visuals/native-chat-visual-read-client.ts","src/shared/native-chat/visuals/native-chat-visual-image-entities.test.ts","src/shared/native-chat/visuals/native-chat-visual-image-loading.ts","src/shared/native-chat/visuals/native-chat-visual-images.ts","src/shared/rpc-contract/structured-agent-session/agent-session-visual-params.ts"])
           JS
 
       - name: Install the repository toolchain and frozen dependencies
