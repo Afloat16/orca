@@ -21,18 +21,13 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include:
-          - mode: preserved
-            source: 52548cd007faae23a39f05c1f49672177bae9126
-            tree: e8ccf6e1f6026243e9de436c3255816178322024
-          - mode: replaced
-            source: 83b4604a19afa3a125e567ee96a528514befbe22
-            tree: be19c03ec2b03706ab4fa63db3e2d97316f55bf1
+        include: [{"mode":"first-only","source":"83b4604a19afa3a125e567ee96a528514befbe22","tree":"be19c03ec2b03706ab4fa63db3e2d97316f55bf1","files":["src/main/daemon/launch/daemon-out-of-process-launcher.ts"]},{"mode":"replaced","source":"6329e10390c89ca66ff8e99928cfbf01ba45a2f2","tree":"3438865baf729ae3685853d06501089945d69e75","files":["src/main/daemon/launch/daemon-out-of-process-launcher.ts","src/main/daemon/daemon-entry.ts","src/main/daemon/server/daemon-server.ts","src/main/daemon/server/daemon-client-connections.ts"]}]
     env:
       ORCA_BACKGROUND_LAUNCH: '1'
       SOURCE_SHA: ${{ matrix.source }}
       SOURCE_TREE: ${{ matrix.tree }}
       BASE_SHA: 52548cd007faae23a39f05c1f49672177bae9126
+      EXPECTED_FILES: ${{ toJson(matrix.files) }}
     steps:
       - name: Checkout exact source
         uses: actions/checkout@v6
@@ -47,7 +42,7 @@ jobs:
           git diff --exit-code
           if [ "$SOURCE_SHA" != "$BASE_SHA" ]; then
             test "$(git rev-parse HEAD^)" = "$BASE_SHA"
-            test "$(git diff --name-only "$BASE_SHA" HEAD)" = src/main/daemon/launch/daemon-out-of-process-launcher.ts
+            node --input-type=module -e 'import assert from "node:assert/strict"; import {execFileSync} from "node:child_process"; assert.deepEqual(execFileSync("git",["diff","--name-only",process.env.BASE_SHA,"HEAD"],{encoding:"utf8"}).trim().split("\n").sort(),JSON.parse(process.env.EXPECTED_FILES).sort())'
           fi
       - name: Install frozen repository dependencies
         uses: ./.github/actions/install-node-dependencies
@@ -177,7 +172,9 @@ jobs:
           async function main(): Promise<void> {
             assert.equal(process.platform, 'linux', 'Run this reported Ubuntu workflow on Linux')
             const expectation = process.env.DAEMON_HANDOVER_EXPECT
-            assert.ok(expectation === 'preserved' || expectation === 'replaced')
+            assert.ok(
+              expectation === 'preserved' || expectation === 'first-only' || expectation === 'replaced'
+            )
             const rustBinary = process.env.ORCA_TERMINAL_HOST_BIN
             assert.ok(rustBinary && isAbsolute(rustBinary), 'A real built Rust PTY host is required')
             await access(rustBinary, constants.X_OK)
@@ -224,6 +221,8 @@ jobs:
             const { launchDaemonChild } = await import('../src/main/daemon/launch/daemon-launched-child')
             const { readDaemonPidRecord } =
               await import('../src/main/daemon/endpoint/identity/daemon-endpoint-incarnation')
+            const { readVerifiedDaemonPid } =
+              await import('../src/main/daemon/endpoint/identity/daemon-pid-identity')
             const runtimeDir = getDaemonRuntimeDir()
             const socketPath = getDaemonSocketPath(runtimeDir)
             const tokenPath = getDaemonTokenPath(runtimeDir)
@@ -298,6 +297,7 @@ jobs:
               await after.ensureConnectedWithin(5_000)
               const newIdentity = after.getDaemonIdentity()
               assert.ok(newIdentity)
+              let finalIdentity = newIdentity
               daemonPids.add(newIdentity.pid)
               const newRecord = readDaemonPidRecord(pidPath)
               assert.ok(newRecord)
@@ -359,6 +359,83 @@ jobs:
                 'no private staged PID record remains after handover or a refused launch'
               )
           
+              if (expectation !== 'preserved') {
+                const verified = await readVerifiedDaemonPid(runtimeDir, socketPath, tokenPath)
+                if (expectation === 'first-only') {
+                  assert.equal(verified, null, 'A staged daemon without launch metadata cannot verify argv')
+                } else {
+                  assert.equal(verified?.pid, newIdentity.pid)
+                  const actualArgv = readFileSync(`/proc/${newIdentity.pid}/cmdline`, 'utf8').split('\0')
+                  const launchSocket = actualArgv[actualArgv.indexOf('--socket') + 1]
+                  const launchToken = actualArgv[actualArgv.indexOf('--token') + 1]
+                  assert.equal(newIdentity.launchSocketPath, launchSocket)
+                  assert.equal(newIdentity.launchTokenPath, launchToken)
+                  assert.equal(newRecord.launchSocketPath, launchSocket)
+                  assert.equal(newRecord.launchTokenPath, launchToken)
+                }
+                after.disconnect()
+                handles[1]!.releaseAdoptionLease?.()
+                appVersion = '1.4.300'
+                handles.push(await launcher(socketPath, tokenPath))
+                const second = new DaemonClient({ socketPath, tokenPath })
+                clients.push(second)
+                active = second
+                await second.ensureConnectedWithin(5_000)
+                const secondIdentity = second.getDaemonIdentity()
+                assert.ok(secondIdentity)
+                finalIdentity = secondIdentity
+                daemonPids.add(secondIdentity.pid)
+                if (expectation === 'first-only') {
+                  assert.equal(secondIdentity.pid, newIdentity.pid)
+                  assert.equal(secondIdentity.appVersion, '1.4.299')
+                } else {
+                  assert.notEqual(secondIdentity.pid, newIdentity.pid)
+                  assert.notEqual(secondIdentity.launchNonce, newIdentity.launchNonce)
+                  assert.equal(secondIdentity.appVersion, '1.4.300')
+                  assert.equal(
+                    (await readVerifiedDaemonPid(runtimeDir, socketPath, tokenPath))?.pid,
+                    secondIdentity.pid
+                  )
+                  await until(() => !isAlive(newIdentity.pid), 'the second retired daemon exits')
+                }
+                const secondSessions = await second.request<ListSessionsResult>('listSessions', undefined)
+                const sameSession = secondSessions.sessions.find((item) => item.sessionId === sessionId)
+                assert.ok(sameSession?.isAlive)
+                assert.equal(sameSession.pid, ptyPid)
+                assert.equal(sameSession.incarnationId, incarnationId)
+                const outputSecond = dataCollector(second)
+                const secondAttach = await second.request<{ pid: number; incarnationId: string }>(
+                  'createOrAttach',
+                  { sessionId, cols: 80, rows: 24, attachOnly: true }
+                )
+                assert.equal(secondAttach.pid, ptyPid)
+                assert.equal(secondAttach.incarnationId, incarnationId)
+                await second.request('write', {
+                  sessionId,
+                  data: 'printf "\\nSECOND:%s\\n" "$ORCA_HANDOVER_VALUE"\n'
+                })
+                await until(
+                  () => outputSecond.read().includes('SECOND:preserved'),
+                  'second retained environment'
+                )
+                const secondSnapshot = await second.request<GetSnapshotResult>('getSnapshot', { sessionId })
+                assert.ok(secondSnapshot.snapshot)
+                const secondHistory =
+                  secondSnapshot.snapshot.snapshotAnsi + secondSnapshot.snapshot.scrollbackAnsi
+                assert.match(secondHistory, /BEFORE:preserved/)
+                assert.match(secondHistory, /AFTER:preserved/)
+                assert.match(secondHistory, /SECOND:preserved/)
+                outputSecond.dispose()
+                assert.equal(
+                  JSON.parse(readFileSync(join(runtimeDir, 'pty-host-v1.pid'), 'utf8')).pid,
+                  rustPid
+                )
+                await until(
+                  async () => !(await readdir(runtimeDir)).some((name) => /^\.ho-.*\.tok\.pid$/.test(name)),
+                  'second handover removes its private staged PID record'
+                )
+              }
+          
               // Exercise cleanup after PID publication with the real child entry and filesystem. A directory
               // at the private token path makes publication fail; the canonical daemon must remain untouched.
               const failureToken = join(runtimeDir, `.validation-${randomUUID()}.tok`)
@@ -380,13 +457,15 @@ jobs:
               )
               assert.equal(existsSync(failurePid), false)
               assert.equal(readFileSync(pidPath, 'utf8'), canonicalBeforeFailure)
-              assert.ok(isAlive(newIdentity.pid) && isAlive(ptyPid) && isAlive(rustPid))
+              assert.ok(isAlive(finalIdentity.pid) && isAlive(ptyPid) && isAlive(rustPid))
               console.log(
                 JSON.stringify({
                   result: 'PASS',
                   expectation,
                   oldDaemonPid: oldIdentity.pid,
                   newDaemonPid: newIdentity.pid,
+                  finalDaemonPid: finalIdentity.pid,
+                  repeatedUpgradeCompleted: expectation === 'replaced',
                   ptyPid,
                   rustPid,
                   incarnationId,
