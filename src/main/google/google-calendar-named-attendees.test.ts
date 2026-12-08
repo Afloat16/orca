@@ -38,6 +38,7 @@ it('checks the mailbox in a named attendee and removes the named account itself'
         'Owner <owner@example.test>',
         '"ops@team": sam@example.test, local@host;',
         '<@relay.x.com,@backup.x.com:sam@example.test>',
+        '<@[IPv6:2001:db8::2]:sam@example.test>',
         'Local<local@host>',
         '<local@host>',
         'local@host',
@@ -72,6 +73,7 @@ it('rejects malformed attendee structure before consulting any calendar', async 
     '<ceo@x.com> evil: e@y.com;',
     'First <a@x.com> Second <b@x.com>',
     'First <a@x.com> trailing',
+    '<@[relay:a@x.com>',
     'a@x.com b@x.com'
   ]) {
     await expect(

@@ -14,15 +14,15 @@ jobs:
     timeout-minutes: 35
     env:
       ORCA_BACKGROUND_LAUNCH: '1'
-      SOURCE_SHA: 112c3f9e634af0453d94f25f411ca00b7047dc13
-      SOURCE_TREE: dc36b9288f3278a5897fe32a9dd431ed94ac2a4d
+      SOURCE_SHA: 58eda0a4275511b9faeae88e51c06a93711c68de
+      SOURCE_TREE: a1904d202c392b0889a343e18ce541e41aacef89
       PREVIOUS_SHA: f31f500f3f14e2cbee70c12af77e094518acf804
       FEATURE_BASE_SHA: 8af07af0336cd23d53afd551b009bdd5d385ae7b
     steps:
       - name: Checkout exact candidate source
         uses: actions/checkout@v6
         with:
-          ref: 112c3f9e634af0453d94f25f411ca00b7047dc13
+          ref: 58eda0a4275511b9faeae88e51c06a93711c68de
           fetch-depth: 3
           persist-credentials: false
 
