@@ -18,15 +18,14 @@ jobs:
     timeout-minutes: 35
     env:
       ORCA_BACKGROUND_LAUNCH: '1'
-      SOURCE_SHA: 8ae1c87f350c8ecaaf6b873304dcb76e8cb48446
-      SOURCE_TREE: 4f4af2981ec0959872a78e196d5bb18b6e94cee3
-      PREVIOUS_SHA: f31f500f3f14e2cbee70c12af77e094518acf804
-      FEATURE_BASE_SHA: 8af07af0336cd23d53afd551b009bdd5d385ae7b
+      SOURCE_SHA: 3c550e3a5bc94bbfb5c4ddf1284e843ca8e0a305
+      SOURCE_TREE: 50114a3c76d9c9092f102a63fed9773b7c664fa7
+      PREVIOUS_SHA: 8ae1c87f350c8ecaaf6b873304dcb76e8cb48446
     steps:
       - name: Checkout exact candidate source
         uses: actions/checkout@v6
         with:
-          ref: 8ae1c87f350c8ecaaf6b873304dcb76e8cb48446
+          ref: 3c550e3a5bc94bbfb5c4ddf1284e843ca8e0a305
           fetch-depth: 3
           persist-credentials: false
 
@@ -35,18 +34,16 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
           test "$(git rev-parse HEAD^)" = "$PREVIOUS_SHA"
-          test "$(git rev-parse HEAD^^)" = "$FEATURE_BASE_SHA"
           git diff --exit-code
           node --input-type=module <<'JS'
           import assert from 'node:assert/strict'
           import { execFileSync } from 'node:child_process'
           const changed = execFileSync('git', ['diff', '--name-only', process.env.PREVIOUS_SHA, process.env.SOURCE_SHA], { encoding: 'utf8' }).trim().split('\n').sort()
           assert.deepEqual(changed, [
-            'src/main/google/google-calendar-free-time.ts',
             'src/main/google/google-calendar-named-attendees.test.ts',
             'src/shared/google/email-address-list.ts'
           ])
-          console.log('Verified the exact three-file calendar delta')
+          console.log('Verified the exact two-file calendar comment delta')
           JS
 
       - name: Install the repository toolchain and frozen dependencies
@@ -60,7 +57,7 @@ jobs:
       - name: Install frozen mobile dependencies with repository lifecycle scripts
         uses: ./.github/actions/install-mobile-dependencies
 
-      - name: Require the structure regression to reject the preceding behavior
+      - name: Require commented-literal regressions to reject the preceding behavior
         run: |
           host=src/main/google/google-calendar-free-time.ts
           shared=src/shared/google/email-address-list.ts
@@ -82,41 +79,14 @@ jobs:
           import { join } from 'node:path'
           const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'calendar-previous.json'), 'utf8'))
           assert.equal(report.numTotalTests, 11)
-          assert.equal(report.numFailedTests, 1)
-          assert.equal(report.numPassedTests, 10)
+          assert.equal(report.numFailedTests, 2)
+          assert.equal(report.numPassedTests, 9)
           assert.equal(report.numRuntimeErrorTestSuites ?? 0, 0)
           const failed = report.testResults.flatMap(result => result.assertionResults).filter(result => result.status === 'failed')
-          assert.match(failed[0].fullName, /rejects malformed attendee structure before consulting any calendar/)
-          console.log('The unchanged structure regression rejects the preceding production behavior; ten controls pass')
-          JS
-          git diff --exit-code
-
-      - name: Require the named-attendee regression to reject the pre-feature behavior
-        run: |
-          host=src/main/google/google-calendar-free-time.ts
-          shared=src/shared/google/email-address-list.ts
-          git restore --source "$FEATURE_BASE_SHA" --worktree "$host" "$shared"
-          set +e
-          timeout 900 pnpm test src/main/google/google-calendar-named-attendees.test.ts \
-            --maxWorkers=2 --reporter=json --outputFile="$RUNNER_TEMP/calendar-original.json" \
-            > "$RUNNER_TEMP/calendar-original.log" 2>&1
-          status=$?
-          set -e
-          git restore --source "$SOURCE_SHA" --worktree "$host" "$shared"
-          cat "$RUNNER_TEMP/calendar-original.log"
-          test "$status" -eq 1
-          node --input-type=module <<'JS'
-          import assert from 'node:assert/strict'
-          import { readFileSync } from 'node:fs'
-          import { join } from 'node:path'
-          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'calendar-original.json'), 'utf8'))
-          assert.equal(report.numTotalTests, 2)
-          assert.equal(report.numFailedTests, 1)
-          assert.equal(report.numPassedTests, 1)
-          assert.equal(report.numRuntimeErrorTestSuites ?? 0, 0)
-          const failed = report.testResults.flatMap(result => result.assertionResults).filter(result => result.status === 'failed')
-          assert.match(failed[0].fullName, /checks the mailbox in a named attendee and removes the named account itself/)
-          console.log('The unchanged named-attendee regression rejects the pre-feature production behavior')
+          assert.equal(failed.length, 2)
+          assert.ok(failed.some(result => /checks the mailbox in a named attendee and removes the named account itself/.test(result.fullName)))
+          assert.ok(failed.some(result => /rejects malformed attendee structure before consulting any calendar/.test(result.fullName)))
+          console.log('Both unchanged host invariants reject the preceding commented-literal behavior; nine controls pass')
           JS
           git diff --exit-code
 
@@ -153,7 +123,7 @@ jobs:
           git config user.name Afloat
           git config user.email ShuffleMonkey@163.com
           git reset --soft "$PREVIOUS_SHA"
-          git commit -m 'fix(calendar): validate attendee structure before normalization' \
+          git commit -m 'fix(calendar): normalize comments in domain literal attendees' \
             | tee "$RUNNER_TEMP/calendar-pre-commit.log"
           test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
           test "$(git rev-parse HEAD^)" = "$PREVIOUS_SHA"
@@ -177,8 +147,6 @@ jobs:
           path: |
             ${{ runner.temp }}/calendar-previous.json
             ${{ runner.temp }}/calendar-previous.log
-            ${{ runner.temp }}/calendar-original.json
-            ${{ runner.temp }}/calendar-original.log
             ${{ runner.temp }}/calendar-current.json
             ${{ runner.temp }}/calendar-current.log
             ${{ runner.temp }}/calendar-check-changed.log

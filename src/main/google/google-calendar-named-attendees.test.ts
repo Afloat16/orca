@@ -15,6 +15,7 @@ it('checks the mailbox in a named attendee and removes the named account itself'
         calendars: {
           primary: { busy: [] },
           'local@host': { busy: [] },
+          'sam@[127.0.0.1]': { busy: [] },
           'literal@[ipv6:2001:db8::1]': { busy: [] },
           'sam@example.test': {
             busy: [{ start: '2026-12-08T09:00:00Z', end: '2026-12-08T11:00:00Z' }]
@@ -42,13 +43,24 @@ it('checks the mailbox in a named attendee and removes the named account itself'
         'Local<local@host>',
         '<local@host>',
         'local@host',
-        'literal@[IPv6:2001:db8::1]'
+        'literal@[IPv6:2001:db8::1]',
+        'sam(work)@[127.0.0.1]',
+        'Sam <SAM@[127.0.0.1]>',
+        'sam@[127.0.0.1]',
+        'literal(work)@[IPv6:2001:db8::1]',
+        'Literal <LITERAL@[IPv6:2001:db8::1]>',
+        '(work) literal@[IPv6:2001:db8::1] (team)'
       ].join(', ')
     ),
     duration: '30m',
     now: Date.parse('2026-12-08T09:00:00Z')
   })
-  expect(result.people).toEqual(['sam@example.test', 'local@host', 'literal@[ipv6:2001:db8::1]'])
+  expect(result.people).toEqual([
+    'sam@example.test',
+    'local@host',
+    'literal@[ipv6:2001:db8::1]',
+    'sam@[127.0.0.1]'
+  ])
   expect(result.unknown).toEqual([])
   expect(result.slots[0]).toEqual({
     start: '2026-12-08T11:00:00.000Z',
@@ -74,7 +86,8 @@ it('rejects malformed attendee structure before consulting any calendar', async 
     'First <a@x.com> Second <b@x.com>',
     'First <a@x.com> trailing',
     '<@[relay:a@x.com>',
-    'a@x.com b@x.com'
+    'a@x.com b@x.com',
+    'sam(work@[127.0.0.1]'
   ]) {
     await expect(
       suggestCalendarTime(api, {
