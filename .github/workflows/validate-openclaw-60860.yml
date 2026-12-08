@@ -1,0 +1,100 @@
+name: Validate OpenClaw local inventory
+
+on:
+  push:
+    branches: [validate/batch2-openclaw-60860-20261208]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  openclaw:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: 35359da7e1bbd9b11307ff9b828644bfab6d2fe3
+      SOURCE_TREE: 4c58fed0a0b55731e51d90a01c249955b121ea3f
+      BASE_SHA: 8af07af0336cd23d53afd551b009bdd5d385ae7b
+    steps:
+      - name: Checkout exact candidate source
+        uses: actions/checkout@v6
+        with:
+          ref: 35359da7e1bbd9b11307ff9b828644bfab6d2fe3
+          fetch-depth: 3
+          persist-credentials: false
+
+      - name: Verify candidate source identity and scope
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^^)" = "$BASE_SHA"
+          git diff --exit-code
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          const changed = execFileSync('git', ['diff', '--name-only', process.env.BASE_SHA, process.env.SOURCE_SHA], { encoding: 'utf8' }).trim().split('\n').sort()
+          assert.deepEqual(changed, [
+            'src/main/automations/external-managers/external-manager-discovery.ts',
+            'src/main/automations/external-managers/external-manager-local-command.ts'
+          ])
+          console.log('Verified the exact two-file OpenClaw candidate')
+          JS
+
+      - name: Install repository toolchain and frozen dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+
+      - name: Install frozen mobile dependencies with lifecycle scripts
+        uses: ./.github/actions/install-mobile-dependencies
+
+      - name: Run the repository changed-code gate on the full PR delta
+        run: |
+          timeout 900 pnpm check:changed --base="$BASE_SHA" --maxWorkers=2 --timeout=15 \
+            | tee "$RUNNER_TEMP/openclaw-check-changed.log"
+
+      - name: Execute the real pre-commit hook on the candidate delta
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name Afloat16
+          git config user.email 132809511+Afloat16@users.noreply.github.com
+          git reset --soft "$BASE_SHA"
+          git commit -m 'fix(automations): validate live local OpenClaw inventory' \
+            | tee "$RUNNER_TEMP/openclaw-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git diff --exit-code
+          git diff --cached --exit-code
+          git checkout --detach "$SOURCE_SHA"
+
+      - name: Verify unchanged source after checks
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+
+      - name: Upload gate receipts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: openclaw-inventory-60860
+          path: |
+            ${{ runner.temp }}/openclaw-check-changed.log
+            ${{ runner.temp }}/openclaw-pre-commit.log
+          retention-days: 7
+          if-no-files-found: warn
