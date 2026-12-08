@@ -3,6 +3,7 @@
  *  `<…>`, their text taken from labels and never trusted. */
 export type SlackMarkupSegment =
   | { kind: 'text'; text: string }
+  | { kind: 'code'; text: string }
   | { kind: 'mention'; text: string }
   | { kind: 'plain'; text: string }
   | { kind: 'link'; url: string; text: string }
@@ -10,8 +11,9 @@ export type SlackMarkupSegment =
 /** Slack people a chat knows, name by user id. */
 export type SlackPeople = ReadonlyMap<string, string>
 
-// A token holds no `<` or `>`; Slack escapes those inside it.
-const TOKEN = /<([^<>]+)>/g
+// Code is literal in Slack: consume it before looking for mentions or links inside it.
+// Slack uses single backticks for inline code and triple backticks for a code block.
+const TOKEN = /```[\s\S]*?(?:```|$)|`[^`\r\n]*`|<([^<>]+)>/g
 const SAFE_LINK = /^(?:https?:\/\/|mailto:)/i
 const URL_SCHEME = /^[a-z][a-z0-9+.-]*:/i
 const BROADCASTS = new Set(['here', 'channel', 'everyone'])
@@ -84,7 +86,11 @@ export function slackMarkupSegments(text: string): SlackMarkupSegment[] {
     if (match.index > last) {
       segments.push({ kind: 'text', text: text.slice(last, match.index) })
     }
-    segments.push(slackTokenSegment(match[0], match[1]!))
+    segments.push(
+      match[1] === undefined
+        ? { kind: 'code', text: decodeEntities(match[0]) }
+        : slackTokenSegment(match[0], match[1])
+    )
     last = match.index + match[0].length
   }
   if (last < text.length) {
@@ -136,7 +142,7 @@ const TYPED_MARKER = /orca-mention:/gi
  *  links as `text (url)`; `markdown` is what the chat draws, its mentions as `SLACK_MENTION_HREF`
  *  links and every label escaped. Null when the message holds no token. */
 export function slackMarkupShownText(text: string): { text: string; markdown: string } | null {
-  if (!text.includes('<')) {
+  if (!text.includes('<') && !text.includes('&')) {
     return null
   }
   const segments = slackMarkupSegments(text)
@@ -153,11 +159,13 @@ export function slackMarkupShownText(text: string): { text: string; markdown: st
   const markdown = segments.map((segment) =>
     segment.kind === 'text'
       ? segment.text.replace(TYPED_MARKER, 'orca-mention\u200d:')
-      : segment.kind === 'link'
-        ? linkMarkdown(segment.url, segment.text)
-        : segment.kind === 'mention'
-          ? `[${escapeMarkdown(segment.text)}](<${SLACK_MENTION_HREF}>)`
-          : escapeMarkdown(segment.text)
+      : segment.kind === 'code'
+        ? segment.text
+        : segment.kind === 'link'
+          ? linkMarkdown(segment.url, segment.text)
+          : segment.kind === 'mention'
+            ? `[${escapeMarkdown(segment.text)}](<${SLACK_MENTION_HREF}>)`
+            : escapeMarkdown(segment.text)
   )
   return { text: readable.join(''), markdown: markdown.join('') }
 }

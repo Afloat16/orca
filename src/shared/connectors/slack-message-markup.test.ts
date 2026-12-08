@@ -140,3 +140,29 @@ describe('slackMentionsPlainText', () => {
     )
   })
 })
+
+it('preserves literal code when the same Slack message contains mentions and links', () => {
+  const shown = slackMarkupShownText(
+    '<@U1|Ann> compare `<Map>` with `a &lt; b &amp;&amp; b &gt; c`:\n\n' +
+      '```\n<@U1|Ann>\n&lt;div&gt; &amp;copy;\n```'
+  )
+  const tree = unified()
+    .use(remarkParse)
+    .parse(shown?.markdown ?? '')
+  expect(tree.children).toMatchObject([
+    {
+      type: 'paragraph',
+      children: [
+        { type: 'link' },
+        { type: 'text' },
+        { type: 'inlineCode', value: '<Map>' },
+        { type: 'text' },
+        { type: 'inlineCode', value: 'a < b && b > c' },
+        { type: 'text' }
+      ]
+    },
+    { type: 'code', value: '<@U1|Ann>\n<div> &copy;' }
+  ])
+  expect(slackMarkupPlainText('`<@U1|Ann>` and <@U1|Ann>')).toBe('`<@U1|Ann>` and @Ann')
+  expect(slackMarkupShownText('`a &lt; b`')?.markdown).toBe('`a < b`')
+})
