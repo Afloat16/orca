@@ -1,0 +1,365 @@
+name: Validate real AVIF images in hidden Electron
+
+on:
+  push:
+    branches: [validate/batch2-avif-real-20261208]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-avif-real-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  visual:
+    name: avif-${{ matrix.case }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include: [{"case":"rejected","source":"f919565bf5ecab2596dbfb01ad602712b67b7420","tree":"e1f8d4ddbcac4ccbde9015521ebad159a2ac7af6"},{"case":"rendered","source":"ef61b211fcae0de3a0d9937fdadcd3300c32804c","tree":"81bff11bf958b468d352120f40dcb15de7062222"}]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      AVIF_VISUAL_EXPECT: ${{ matrix.case }}
+      SOURCE_SHA: ${{ matrix.source }}
+      SOURCE_TREE: ${{ matrix.tree }}
+      AVIF_SAMPLE_PATH: ${{ runner.temp }}/orca-drupal-avif-sample.avif
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.source }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify source and install isolated UI tools
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          for source in /etc/apt/apt-mirrors.txt /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+            if [ -f "$source" ]; then
+              sudo sed -i -E 's#https?://[a-z0-9.-]+\.ec2\.archive\.ubuntu\.com/ubuntu#https://archive.ubuntu.com/ubuntu#g' "$source"
+            fi
+          done
+          bash .github/scripts/install-ubuntu-apt-packages.sh --no-install-recommends build-essential fonts-noto-cjk openssh-client python3 ripgrep xvfb zsh openbox x11-utils xdotool
+      - name: Install frozen dependencies and Node natives
+        uses: ./.github/actions/install-node-dependencies
+        id: deps
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+          cache-electron-package: 'true'
+      - name: Install frozen mobile dependencies
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Run required changed-code gate on exact candidate
+        if: matrix.case == 'rendered'
+        run: |
+          timeout 1200 pnpm check:changed --base=f919565bf5ecab2596dbfb01ad602712b67b7420 --maxWorkers=1 --timeout=20 | tee "$RUNNER_TEMP/avif-full-gate.log"
+          timeout 300 pnpm test src/main/native-chat/conversation-files/native-chat-visual-image-read.test.ts --maxWorkers=1 | tee "$RUNNER_TEMP/avif-reader-regression.log"
+      - name: Execute original candidate pre-commit hook
+        if: matrix.case == 'rendered'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name Afloat16
+          git config user.email 132809511+Afloat16@users.noreply.github.com
+          git reset --soft f919565bf5ecab2596dbfb01ad602712b67b7420
+          git commit -m "ci: verify AVIF contribution hook" | tee "$RUNNER_TEMP/avif-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Rebuild this exact source for E2E
+        env:
+          VITE_EXPOSE_STORE: 'true'
+          ORCA_CI_MAIN_SOURCEMAPS: '0'
+        run: |
+          pnpm run build:electron-vite:parallel --mode e2e
+          pnpm run build:cli
+          pnpm run build:web-from-renderer
+      - name: Prepare Electron native runtime
+        uses: ./.github/actions/prepare-native-runtime
+        with:
+          native-runtime: electron
+          node-version: ${{ steps.deps.outputs.node-version }}
+      - name: Download unchanged natural-encoder sample and verify it
+        run: |
+          curl --fail --location --retry 3 --output "$AVIF_SAMPLE_PATH" https://raw.githubusercontent.com/drupal/drupal/11.x/core/tests/fixtures/files/img-test.avif
+          node --input-type=module <<'AVIF_SAMPLE'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import { createHash } from 'node:crypto'
+          const bytes = readFileSync(process.env.AVIF_SAMPLE_PATH)
+          const sha256 = createHash('sha256').update(bytes).digest('hex')
+          assert.equal(sha256, 'b661ec53ea42d7559906120c40bd8fab7ae995a1f45f0da09f1850a79debb502')
+          assert.equal(bytes.length, 376)
+          assert.equal(bytes.toString('ascii', 8, 12), 'mif1')
+          assert.equal(bytes.toString('ascii', 16, 28), 'mif1avifmiaf')
+          console.log(JSON.stringify({ source: 'drupal/drupal/core/tests/fixtures/files/img-test.avif', sha256, bytes: bytes.length, ftyp: bytes.subarray(0, 28).toString('hex') }))
+          AVIF_SAMPLE
+      - name: Install validation-only disk-fixture scenario
+        run: |
+          cat > tests/e2e/desktop/avif-real-visual.spec.ts <<'AVIF_VISUAL_SPEC'
+          // Validation-only: copy into tests/e2e/desktop after running the contribution's gate.
+          // AVIF_SAMPLE_PATH must name the unchanged external Drupal fixture documented alongside this spec.
+          import { expect } from '@stablyai/playwright-test'
+          import { createHash, randomUUID } from 'node:crypto'
+          import { mkdir, readFile, writeFile } from 'node:fs/promises'
+          import { join } from 'node:path'
+          import { structuredAgentSessionCreateParams } from '../../../src/shared/agent-session/lifecycle/operations/structured-agent-session-create'
+          import { nativeChatScratchFolderFor } from '../../../src/main/native-chat/conversation-files/native-chat-scratch-folder'
+          import { test } from './electron-fixtures/orca-app'
+          import { startHiddenRendererFrameCapture } from './electron-fixtures/hidden-renderer-frame-capture'
+          
+          const expected = process.env.AVIF_VISUAL_EXPECT
+          if (expected !== 'rejected' && expected !== 'rendered') {
+            throw new Error('Set AVIF_VISUAL_EXPECT=rejected or rendered for the exact checkout')
+          }
+          const samplePath = process.env.AVIF_SAMPLE_PATH
+          if (!samplePath) throw new Error('Set AVIF_SAMPLE_PATH to the unchanged Drupal AVIF sample')
+          const SAMPLE_SHA256 = 'b661ec53ea42d7559906120c40bd8fab7ae995a1f45f0da09f1850a79debb502'
+          const TITLE = 'ImageMagick AVIF preview'
+          const FILE = 'image-preview.html'
+          const SOURCE = 'img-test.avif'
+          
+          test.use({
+            minimumSeededWorktreeCount: 1,
+            screenshot: 'off',
+            trace: { mode: 'retain-on-failure', screenshots: false, snapshots: false }
+          })
+          
+          test('opens a real AVIF through the native chat visual reader and Chromium', async ({
+            electronApp,
+            orcaPage,
+            testRepoPath
+          }, info) => {
+            test.setTimeout(120_000)
+            const bytes = await readFile(samplePath)
+            expect(createHash('sha256').update(bytes).digest('hex')).toBe(SAMPLE_SHA256)
+            expect(bytes.length).toBe(376)
+            expect(bytes.toString('ascii', 8, 12)).toBe('mif1')
+            expect(bytes.toString('ascii', 16, 28)).toBe('mif1avifmiaf')
+          
+            const paths = await electronApp.evaluate(({ app }) => ({
+              home: app.getPath('home'),
+              userData: app.getPath('userData'),
+              isolated: process.env.ORCA_E2E_HOME_DIR
+            }))
+            expect(paths.home).toBe(paths.isolated)
+            const providerSessionId = randomUUID()
+            const sessionId = `claude_avif_${randomUUID().replaceAll('-', '_')}`
+            const bucket = join(paths.home, '.claude', 'projects', testRepoPath.replace(/[^a-zA-Z0-9]/g, '-'))
+            await mkdir(bucket, { recursive: true })
+            const userId = randomUUID()
+            const assistantId = randomUUID()
+            const rows = [
+              {
+                type: 'user',
+                uuid: userId,
+                sessionId: providerSessionId,
+                cwd: testRepoPath,
+                isSidechain: false,
+                timestamp: new Date().toISOString(),
+                message: { role: 'user', content: 'Show the image in this saved preview.' }
+              },
+              {
+                type: 'assistant',
+                uuid: assistantId,
+                parentUuid: userId,
+                sessionId: providerSessionId,
+                cwd: testRepoPath,
+                isSidechain: false,
+                timestamp: new Date().toISOString(),
+                message: {
+                  id: `msg_${assistantId}`,
+                  type: 'message',
+                  role: 'assistant',
+                  model: 'claude-sonnet-4-5',
+                  content: [
+                    {
+                      type: 'text',
+                      text: `The saved preview is below.\n\n::orca-visual{file="${FILE}" title="${TITLE}"}`
+                    }
+                  ],
+                  stop_reason: 'end_turn',
+                  stop_sequence: null,
+                  usage: { input_tokens: 10, output_tokens: 20 }
+                }
+              }
+            ]
+            await writeFile(
+              join(bucket, `${providerSessionId}.jsonl`),
+              `${rows.map((row) => JSON.stringify(row)).join('\n')}\n`
+            )
+            const folder = nativeChatScratchFolderFor(paths.userData, sessionId)
+            await mkdir(folder, { recursive: true })
+            await writeFile(join(folder, SOURCE), bytes)
+            await writeFile(join(folder, 'not-an-image.avif'), 'This is plain text, not an image.\n')
+            await writeFile(
+              join(folder, FILE),
+              `<!doctype html><html><body><h2>${TITLE}</h2><p>Unmodified Drupal AVIF fixture, originally encoded with ImageMagick.</p><figure><img id="sample" alt="AVIF test image" src="${SOURCE}" style="width:400px;image-rendering:pixelated"><figcaption>Expected decoded dimensions: 40 × 20</figcaption></figure></body></html>`
+            )
+          
+            const worktreeId = await orcaPage.evaluate(() => {
+              const state = window.__store!.getState()
+              if (!state.activeWorktreeId) throw new Error('Fixture workspace is not active')
+              return state.activeWorktreeId
+            })
+            const createParams = structuredAgentSessionCreateParams({
+              sessionId,
+              worktree: `id:${worktreeId}`,
+              agent: 'claude',
+              resumeFrom: { providerSessionId },
+              randomUuid: randomUUID
+            })
+            const created = await orcaPage.evaluate(
+              (params) =>
+                window.api.runtime.call({
+                  method: 'agentSession.create',
+                  params
+                }),
+              createParams
+            )
+            expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { ok: true } })
+          
+            const read = await orcaPage.evaluate(
+              ({ sessionId, src }) =>
+                window.api.runtime.call({
+                  method: 'agentSession.readVisualImage',
+                  params: { sessionId, src }
+                }),
+              { sessionId, src: SOURCE }
+            )
+            if (expected === 'rendered') {
+              expect(read).toMatchObject({
+                ok: true,
+                result: { ok: true, mimeType: 'image/avif', sizeBytes: 376, base64: bytes.toString('base64') }
+              })
+            } else {
+              expect(read).toMatchObject({ ok: true, result: { ok: false, error: 'not_an_image' } })
+            }
+            const refused = await orcaPage.evaluate(
+              (sessionId) =>
+                window.api.runtime.call({
+                  method: 'agentSession.readVisualImage',
+                  params: { sessionId, src: 'not-an-image.avif' }
+                }),
+              sessionId
+            )
+            expect(refused).toMatchObject({ ok: true, result: { ok: false, error: 'not_an_image' } })
+          
+            // This is view setup, using the normal store action. The host, journal, image RPC and
+            // NativeChatInlineVisual/NativeChatVisualFrame all remain the actual application code.
+            await orcaPage.evaluate(
+              ({ sessionId, worktreeId }) => {
+                const state = window.__store!.getState()
+                state.setRightSidebarOpen(false)
+                const existing = state.unifiedTabsByWorktree[worktreeId]?.find(
+                  (tab) => tab.contentType === 'agent-session' && tab.entityId === sessionId
+                )
+                if (existing) state.activateTab(existing.id, { worktreeId })
+                else
+                  state.createUnifiedTab(worktreeId, 'agent-session', {
+                    entityId: sessionId,
+                    executionHostId: 'local',
+                    agentSessionAgent: 'claude',
+                    label: 'AVIF preview'
+                  })
+              },
+              { sessionId, worktreeId }
+            )
+            await orcaPage.setViewportSize({ width: 1440, height: 960 })
+            const stopCapture = await startHiddenRendererFrameCapture(orcaPage)
+            try {
+              const iframe = orcaPage.locator(`iframe[title="${TITLE}"]`)
+              await expect(iframe).toBeVisible({ timeout: 60_000 })
+              const sample = orcaPage.frameLocator(`iframe[title="${TITLE}"]`).locator('#sample')
+              await expect(sample).toBeVisible()
+              await expect
+                .poll(() =>
+                  sample.evaluate((element: HTMLImageElement) => element.complete && element.naturalWidth > 0)
+                )
+                .toBe(true)
+              const decoded = await sample.evaluate((element: HTMLImageElement) => ({
+                width: element.naturalWidth,
+                height: element.naturalHeight,
+                source: element.src
+              }))
+              if (expected === 'rendered') {
+                expect(decoded).toEqual({
+                  width: 40,
+                  height: 20,
+                  source: `data:image/avif;base64,${bytes.toString('base64')}`
+                })
+              } else {
+                expect(decoded.width).toBe(320)
+                expect(decoded.height).toBe(120)
+                expect(decoded.source).toMatch(/^data:image\/svg\+xml/)
+                expect(decodeURIComponent(decoded.source)).toContain('Not an image file')
+              }
+              await orcaPage.screenshot({ path: info.outputPath(`avif-native-chat-${expected}.png`) })
+              await info.attach('actual-image-rpc-and-chromium-decode', {
+                body: JSON.stringify(
+                  { sampleSha256: SAMPLE_SHA256, expected, read, refused, decoded },
+                  null,
+                  2
+                ),
+                contentType: 'application/json'
+              })
+            } finally {
+              await stopCapture()
+            }
+          })
+          AVIF_VISUAL_SPEC
+      - name: Capture actual native chat AVIF rendering
+        run: |
+          timeout 1200 xvfb-run --auto-servernum bash .github/scripts/e2e-with-window-manager.sh env SKIP_BUILD=1 ORCA_E2E_FORWARD_APP_LOGS=1 ORCA_E2E_WEB_CLIENT=1 pnpm run test:e2e tests/e2e/desktop/avif-real-visual.spec.ts --workers=1 --reporter=list | tee "$RUNNER_TEMP/avif-visual.log"
+      - name: Print actual PNG captures for direct review
+        if: always()
+        run: |
+          node --input-type=module <<'AVIF_PNG'
+          import { readdirSync, readFileSync, existsSync } from 'node:fs'
+          import { join } from 'node:path'
+          import { createHash } from 'node:crypto'
+          function walk(dir) {
+            if (!existsSync(dir)) return []
+            return readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)])
+          }
+          for (const path of walk('test-results').filter(path => /avif-native-chat-.*\.png$/.test(path))) {
+            const bytes = readFileSync(path)
+            const data = bytes.toString('base64')
+            console.log('AVIF_PNG_BEGIN ' + JSON.stringify({ path, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }))
+            for (let offset = 0; offset < data.length; offset += 4096) console.log('AVIF_PNG_DATA ' + data.slice(offset, offset + 4096))
+            console.log('AVIF_PNG_END ' + path)
+          }
+          AVIF_PNG
+      - name: Verify source still matches the recorded revision
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+      - name: Upload seeded screenshots and receipts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: avif-${{ matrix.case }}-visual
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            test-results/
+            ${{ runner.temp }}/avif-visual.log
+            ${{ runner.temp }}/avif-full-gate.log
+            ${{ runner.temp }}/avif-reader-regression.log
+            ${{ runner.temp }}/avif-pre-commit.log
