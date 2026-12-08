@@ -1,0 +1,72 @@
+name: Generate Jira description mapping artifacts
+
+on:
+  push:
+    branches: [validate/batch2-jira-generators-20261208]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: b5318516f4c14222489282dea46ac0534632af99
+      SOURCE_TREE: 6752bf379e69c21cd0ebbf98beaafb228012495d
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@v6
+        with:
+          ref: b5318516f4c14222489282dea46ac0534632af99
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify candidate identity
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "8af07af0336cd23d53afd551b009bdd5d385ae7b"
+          git diff --exit-code
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Run official generators
+        run: |
+          node config/scripts/plugin-authoring/rpc-catalog/generate-rpc-params-catalog.mjs
+          node config/scripts/skills/bundle-generation/generate-bundled-skill-guides.mjs --write
+          git diff --check
+          git diff --stat
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          const files = execFileSync('git', ['diff', '--name-only'], { encoding: 'utf8' }).trim().split('\n').sort()
+          assert.deepEqual(files, ['src/cli/skills/bundled-skill-guides.ts', 'src/shared/rpc-contract/rpc-params-catalog.generated.ts'])
+          JS
+          git diff --binary > "$RUNNER_TEMP/jira-generated.patch"
+          python3 - <<'PY'
+          import base64, os, pathlib
+          patch = pathlib.Path(os.environ["RUNNER_TEMP"], "jira-generated.patch").read_bytes()
+          encoded = base64.b64encode(patch).decode()
+          print("GENERATED_PATCH_BEGIN")
+          for offset in range(0, len(encoded), 2048):
+              print(encoded[offset:offset+2048])
+          print("GENERATED_PATCH_END")
+          PY
+      - name: Upload generator patch
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: jira-description-generated-artifacts
+          path: ${{ runner.temp }}/jira-generated.patch
+          retention-days: 7
+          if-no-files-found: warn
