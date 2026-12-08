@@ -1,0 +1,397 @@
+name: Verify Linear member identities
+
+'on':
+  push:
+    branches: [validate/batch2-linear-member-identities-20261208]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-linear-members-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    name: linear-members-${{ matrix.mode }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - mode: base
+            source: 8af07af0336cd23d53afd551b009bdd5d385ae7b
+            tree: fb36dd0063e7a428bed223c60339a685d331bbe9
+          - mode: fixed
+            source: c966c255bd010be56b80cca41a495df506369adb
+            tree: 81fed783827b4e2a9bcbee59dc04d281d57f43fb
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: ${{ matrix.source }}
+      SOURCE_TREE: ${{ matrix.tree }}
+      BASE_SHA: 8af07af0336cd23d53afd551b009bdd5d385ae7b
+      LINEAR_MEMBERS_EXPECT: ${{ matrix.mode }}
+    steps:
+      - name: Checkout exact candidate or baseline
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.source }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify source identity and contribution scope
+        run: |
+          printf 'LINEAR_MEMBERS_OUTPUT=%s/linear-members\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git diff --exit-code
+          node --input-type=module <<'VERIFY_SOURCE'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          const actual = execFileSync('git', ['diff', '--name-only', process.env.BASE_SHA, 'HEAD'], { encoding: 'utf8' }).trim().split('\n').filter(Boolean).sort()
+          const expected = process.env.SOURCE_SHA === process.env.BASE_SHA ? [] : [
+            'src/cli/linear/linear-format.ts',
+            'src/main/runtime/integrations/linear/runtime-linear-read-commands.ts',
+            'src/shared/linear/agent-result-types.ts'
+          ].sort()
+          assert.deepEqual(actual, expected)
+          VERIFY_SOURCE
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: matrix.mode == 'fixed'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Run the required candidate gate
+        if: matrix.mode == 'fixed'
+        run: |
+          timeout 1200 pnpm check:changed --base="$BASE_SHA" --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/linear-members-changed-gate.log"
+      - name: Execute the original pre-commit hook
+        if: matrix.mode == 'fixed'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name Afloat16
+          git config user.email 132809511+Afloat16@users.noreply.github.com
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: verify Linear member identities contribution hook" | tee "$RUNNER_TEMP/linear-members-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git diff --exit-code
+          git diff --cached --exit-code
+          git checkout --detach "$SOURCE_SHA"
+      - name: Prepare external production reproduction and capture scripts
+        run: |
+          mkdir -p "$LINEAR_MEMBERS_OUTPUT"
+          test ! -e config/review-linear-members.repro.ts
+          cat > config/review-linear-members.repro.ts <<'LINEAR_REPRO'
+          import assert, { AssertionError } from 'node:assert/strict'
+          import { createHash } from 'node:crypto'
+          import { mkdir, writeFile } from 'node:fs/promises'
+          import { join } from 'node:path'
+          import { mock } from 'bun:test'
+
+          const root = process.cwd()
+          const mode = process.env.LINEAR_MEMBERS_EXPECT
+          assert.ok(mode === 'base' || mode === 'fixed')
+          const output = process.env.LINEAR_MEMBERS_OUTPUT
+          assert.ok(output)
+          await mkdir(output, { recursive: true })
+          const accountPath = join(root, 'src/main/linear/accounts/linear-account-client.ts')
+          const account = await import(accountPath)
+          const workspace = {
+            id: 'fixture-workspace', organizationId: 'fixture-org', organizationName: 'Fixture',
+            displayName: 'Owner', email: 'owner@example.test', organizationUrlKey: 'fixture'
+          }
+          const team = { id: 'fixture-team', key: 'ENG', name: 'Engineering' }
+          type Member = { id: string; displayName: string; name?: string | null; email?: string | null; avatarUrl?: string | null }
+          let members: Member[] = [
+            { id: 'fixture-user', displayName: 'chrono', name: 'Jon Avery', email: 'jon.avery@example.test', avatarUrl: null }
+          ]
+          const fixture = { workspace, team, members }
+          const fixtureSha256 = createHash('sha256').update(JSON.stringify(fixture)).digest('hex')
+          await writeFile(join(output, 'provider-fixture.json'), JSON.stringify(fixture, null, 2) + '\n')
+          const page = <T>(nodes: T[]) => ({
+            nodes,
+            pageInfo: { hasNextPage: false },
+            fetchNext: async () => { throw new Error('No next fixture page') }
+          })
+          mock.module(accountPath, () => ({
+            ...account,
+            getClients: async (scope?: string) => {
+              assert.ok(scope === 'all' || scope === workspace.id)
+              return [{
+                workspace,
+                credential: { apiKey: 'fixture-key' },
+                client: {
+                  teams: async () => page([team]),
+                  team: async (id: string) => {
+                    assert.equal(id, team.id)
+                    return { ...team, members: async () => page(members) }
+                  }
+                }
+              }]
+            },
+            getStatus: async () => ({ connected: true, viewer: workspace, workspaces: [workspace] })
+          }))
+          const { RuntimeLinearReadCommands } = await import(join(root, 'src/main/runtime/integrations/linear/runtime-linear-read-commands.ts'))
+          const { formatLinearTeamMembers } = await import(join(root, 'src/cli/linear/linear-format.ts'))
+          const { dispatch } = await import(join(root, 'src/cli/dispatch/dispatch.ts'))
+          const { LinearTeamLookup } = await import(join(root, 'src/shared/rpc-contract/linear/linear-agent-access-params.ts'))
+          const unused = (): never => { throw new Error('This read must not access worktrees or terminals') }
+          const commands = new RuntimeLinearReadCommands({
+            runtimeAvailable: () => true, showTerminal: unused, resolveWorkspaceSelector: unused,
+            listResolvedWorktrees: unused, setWorktreeMeta: unused, emitClientEvent: unused
+          })
+          async function captureCli(json: boolean): Promise<string> {
+            const lines: string[] = []
+            const log = console.log
+            console.log = (...values) => { lines.push(values.map(String).join(' ')) }
+            try {
+              await dispatch(['linear', 'team', 'members'], {
+                flags: new Map([['team', 'ENG'], ['workspace', workspace.id]]), cwd: root, json,
+                client: { call: async (method: string, params: unknown) => {
+                  assert.equal(method, 'linear.agentTeamMembers')
+                  const result = await commands.linearTeamMembersForAgents(LinearTeamLookup.parse(params))
+                  return { id: 'fixture-rpc', ok: true, result }
+                } }
+              })
+            } finally {
+              console.log = log
+            }
+            return lines.join('\n')
+          }
+          const results: { name: string; outcome: string }[] = []
+          function regression(name: string, actual: unknown, baseline: unknown, fixed: unknown): void {
+            if (mode === 'base') {
+              assert.deepEqual(actual, baseline, `${name}: baseline behavior changed`)
+              assert.throws(() => assert.deepEqual(actual, fixed), AssertionError)
+              results.push({ name, outcome: 'expected-regression-failure' })
+              console.log('EXPECTED_BASELINE_FAILURE', name)
+            } else {
+              assert.deepEqual(actual, fixed, name)
+              results.push({ name, outcome: 'pass' })
+              console.log('PASS', name)
+            }
+          }
+
+          const cliJson = await captureCli(true)
+          const cli = await captureCli(false)
+          const response = JSON.parse(cliJson)
+          assert.equal(cli, formatLinearTeamMembers(response.result))
+          await writeFile(join(output, 'captured-cli.txt'), cli + '\n')
+          await writeFile(join(output, 'captured-cli-json.txt'), cliJson + '\n')
+          console.log('CAPTURED_CLI_BEGIN\n' + cli + '\nCAPTURED_CLI_END')
+          console.log('CAPTURED_JSON_BEGIN\n' + cliJson + '\nCAPTURED_JSON_END')
+          regression('team roster JSON retains names and emails', response.result.members,
+            [{ id: 'fixture-user', displayName: 'chrono' }],
+            [{ id: 'fixture-user', displayName: 'chrono', name: 'Jon Avery', email: 'jon.avery@example.test' }])
+          regression('plain CLI output exposes the same identity', cli,
+            'chrono                   fixture-user',
+            'chrono                   fixture-user  Jon Avery  <jon.avery@example.test>')
+
+          const requested = response.result.members.find((member: Member) => member.name === 'Jon Avery')
+          const fields = requested
+            ? await commands.buildLinearSaveUpdate(
+                { assignee: requested.email },
+                { id: 'fixture-issue', identifier: 'ENG-12', title: 'Assign the release', team: { ...team } },
+                workspace.id
+              )
+            : null
+          regression('CLI discovery resolves the requested person through the existing assignee path',
+            { personId: requested?.id ?? null, assigneeId: fields?.assigneeId ?? null },
+            { personId: null, assigneeId: null },
+            { personId: 'fixture-user', assigneeId: 'fixture-user' })
+
+          members = [{ id: 'fixture-user', displayName: 'chrono', name: null, email: null }]
+          const legacy = await commands.linearTeamMembersForAgents({ teamInput: 'ENG', workspaceId: workspace.id })
+          assert.deepEqual(JSON.parse(JSON.stringify(legacy.members)), [{ id: 'fixture-user', displayName: 'chrono' }])
+          assert.equal(formatLinearTeamMembers(legacy), 'chrono                   fixture-user')
+          results.push({ name: 'missing optional identity fields retain legacy output', outcome: 'pass' })
+          console.log('PASS missing optional identity fields retain legacy output')
+
+          members = [
+            { id: 'fixture-first', displayName: 'chrono', name: 'Jon Avery', email: 'jon.avery@example.test' },
+            { id: 'fixture-second', displayName: 'jan', name: 'Jon Avery', email: 'other.avery@example.test' }
+          ]
+          const duplicateNames = await commands.linearTeamMembersForAgents({ teamInput: 'ENG', workspaceId: workspace.id })
+          const distinguished = duplicateNames.members.find((member: Member) => member.email === 'other.avery@example.test')
+          const chosen = distinguished ? await commands.resolveLinearAssignee(distinguished.email, team.id, workspace.id) : null
+          await assert.rejects(() => commands.resolveLinearAssignee('Jon Avery', team.id, workspace.id), /Multiple team members exactly matched/)
+          regression('email distinguishes equal real names without weakening ambiguity refusal', chosen, null, 'fixture-second')
+
+          members = [{ id: 'fixture-user', displayName: 'chrono', name: 'Jon\nAvery\u001b[31m', email: 'jon@example.test\u001b]52;c;Y2xpcA==\u0007' }]
+          const unsafe = await commands.linearTeamMembersForAgents({ teamInput: 'ENG', workspaceId: workspace.id })
+          const safeText = formatLinearTeamMembers(unsafe)
+          assert.ok(!safeText.includes('\u001b') && !safeText.includes('\n'), 'Remote text must not inject terminal controls or lines')
+          regression('new plain-text fields use the terminal sanitizer', safeText,
+            'chrono                   fixture-user', 'chrono                   fixture-user  Jon Avery  <jon@example.test>')
+
+          assert.equal(results.length, 6)
+          assert.equal(results.filter(result => result.outcome === 'expected-regression-failure').length, mode === 'base' ? 5 : 0)
+          assert.equal(results.filter(result => result.outcome === 'pass').length, mode === 'base' ? 1 : 6)
+          const evidence = {
+            mode, sourceSha: process.env.SOURCE_SHA, sourceTree: process.env.SOURCE_TREE, fixtureSha256,
+            boundary: 'Fixture workspace/SDK client and RPC transport; real CLI dispatcher, shared parameter schema, runtime/team reader/formatter and assignee resolver. No live provider or mutation.',
+            command: 'orca linear team members --team ENG --workspace fixture-workspace',
+            cliFile: 'captured-cli.txt', cliJsonFile: 'captured-cli-json.txt', results
+          }
+          await writeFile(join(output, 'controls.json'), JSON.stringify(evidence, null, 2) + '\n')
+          console.log('LINEAR_CONTROLS', JSON.stringify({ mode, fixtureSha256, results }))
+          LINEAR_REPRO
+          test ! -e config/review-linear-members.capture.mjs
+          cat > config/review-linear-members.capture.mjs <<'LINEAR_CAPTURE'
+          import assert from 'node:assert/strict'
+          import { createHash } from 'node:crypto'
+          import { readFile, writeFile } from 'node:fs/promises'
+          import { createRequire } from 'node:module'
+          import { join } from 'node:path'
+
+          const require = createRequire(join(process.env.ORCA_LINEAR_VALIDATION_NODE_MODULES ?? process.cwd(), '.linear-review.cjs'))
+          const { chromium } = require('playwright-core')
+          const output = process.env.LINEAR_MEMBERS_OUTPUT
+          assert.ok(output)
+          const evidence = JSON.parse(await readFile(join(output, 'controls.json'), 'utf8'))
+          assert.ok(evidence.mode === 'base' || evidence.mode === 'fixed')
+          assert.equal(evidence.results.length, 6)
+          const plain = await readFile(join(output, evidence.cliFile), 'utf8')
+          const json = await readFile(join(output, evidence.cliJsonFile), 'utf8')
+          const cli = plain.replace(/\n$/, '')
+          const cliJson = json.replace(/\n$/, '')
+          const viewport = { width: 1180, height: 1180 }
+          const browser = await chromium.launch({
+            headless: true,
+            ...(process.env.ORCA_LINEAR_CAPTURE_BROWSER ? { executablePath: process.env.ORCA_LINEAR_CAPTURE_BROWSER } : {}),
+            args: ['--no-sandbox', '--disable-dev-shm-usage']
+          })
+          try {
+            const page = await browser.newPage({ viewport, deviceScaleFactor: 1, colorScheme: 'light' })
+            await page.route('**/*', route => route.abort())
+            await page.setContent(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Captured Linear CLI output</title>
+              <style>
+                * { box-sizing: border-box; }
+                html, body { margin: 0; background: #f6f7f9; color: #172033; }
+                body { padding: 26px 34px; font: 14px/1.4 monospace; }
+                h1 { margin: 0 0 8px; font-size: 23px; font-weight: 700; }
+                .boundary { margin: 0 0 14px; color: #465166; }
+                .meta { margin: 0 0 12px; font-weight: 700; }
+                .terminal { border: 1px solid #bbc4d2; border-radius: 5px; background: white; padding: 18px; }
+                pre { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+                .command { margin-bottom: 10px; color: #334155; }
+                #jsonCommand { margin-top: 18px; }
+                footer { margin-top: 14px; color: #465166; }
+              </style></head><body>
+                <h1>Linear team members — captured CLI output</h1>
+                <p class="boundary">Fixture SDK provider and RPC transport · Actual CLI and runtime code · Not desktop UI</p>
+                <p class="meta" id="mode"></p>
+                <section class="terminal"><pre class="command" id="command"></pre><pre id="output"></pre><pre class="command" id="jsonCommand"></pre><pre id="jsonOutput"></pre></section>
+                <footer><div id="controls"></div><div id="fixture"></div></footer>
+              </body></html>`, { waitUntil: 'load' })
+            await page.evaluate(({ cli, cliJson, evidence }) => {
+              document.querySelector('#mode').textContent = `${evidence.mode === 'base' ? 'BEFORE / baseline' : 'AFTER / fixed'} · source ${evidence.sourceSha.slice(0, 12)}`
+              document.querySelector('#command').textContent = `$ ${evidence.command}`
+              document.querySelector('#output').textContent = cli
+              document.querySelector('#jsonCommand').textContent = `$ ${evidence.command} --json`
+              document.querySelector('#jsonOutput').textContent = cliJson
+              document.querySelector('#controls').textContent = evidence.mode === 'base'
+                ? 'Six controls: five expected identity-omission failures confirmed; legacy output remains unchanged.'
+                : 'Six controls pass, including requested-person discovery through the existing assignee resolver.'
+              document.querySelector('#fixture').textContent = `Same seeded member data · SHA-256 ${evidence.fixtureSha256.slice(0, 16)}`
+            }, { cli, cliJson, evidence })
+            await page.evaluate(() => document.fonts.ready)
+            assert.equal(await page.locator('#output').textContent(), cli)
+            assert.equal(await page.locator('#jsonOutput').textContent(), cliJson)
+            const dimensions = await page.evaluate(() => ({ width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight }))
+            assert.ok(dimensions.width <= viewport.width && dimensions.height <= viewport.height, 'Evidence must fit the shared viewport without cropping')
+            const name = `linear-members-${evidence.mode}-captured-cli.png`
+            const bytes = await page.screenshot({ path: join(output, name), animations: 'disabled' })
+            const metadata = {
+              name, mode: evidence.mode, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
+              viewport, sourceSha: evidence.sourceSha, sourceTree: evidence.sourceTree, fixtureSha256: evidence.fixtureSha256,
+              label: 'Captured CLI output / fixture SDK provider and RPC transport; not an Orca desktop screenshot',
+              cliSha256: createHash('sha256').update(plain).digest('hex'), cliJsonSha256: createHash('sha256').update(json).digest('hex')
+            }
+            await writeFile(join(output, 'screenshot.json'), JSON.stringify(metadata, null, 2) + '\n')
+            console.log('LINEAR_PNG_BEGIN ' + JSON.stringify(metadata))
+            const data = bytes.toString('base64')
+            for (let offset = 0; offset < data.length; offset += 4096) console.log('LINEAR_PNG_DATA ' + data.slice(offset, offset + 4096))
+            console.log('LINEAR_PNG_END ' + name)
+          } finally {
+            await browser.close()
+          }
+          LINEAR_CAPTURE
+      - name: Run actual CLI discovery and assignee-resolution controls
+        run: |
+          timeout 90 pnpm exec bun --conditions=orca-source config/review-linear-members.repro.ts | tee "$LINEAR_MEMBERS_OUTPUT/production.log"
+          node --input-type=module <<'VERIFY_CONTROLS'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const evidence = JSON.parse(readFileSync(join(process.env.LINEAR_MEMBERS_OUTPUT, 'controls.json'), 'utf8'))
+          assert.equal(evidence.fixtureSha256, '0e95f4174262b33d0ea36262ac363f5f6745c5967d7e5ff4d1ff3ab6cb1a5ae7')
+          assert.equal(evidence.sourceSha, process.env.SOURCE_SHA)
+          assert.equal(evidence.sourceTree, process.env.SOURCE_TREE)
+          assert.equal(evidence.results.length, 6)
+          const failures = evidence.results.filter(row => row.outcome === 'expected-regression-failure').length
+          assert.equal(failures, process.env.LINEAR_MEMBERS_EXPECT === 'base' ? 5 : 0)
+          VERIFY_CONTROLS
+      - name: Select a working headless capture browser
+        run: |
+          found=false
+          for candidate in google-chrome chromium chromium-browser; do
+            if browser_path="$(command -v "$candidate")" && "$browser_path" --version; then
+              printf 'ORCA_LINEAR_CAPTURE_BROWSER=%s\n' "$browser_path" >> "$GITHUB_ENV"
+              found=true
+              break
+            fi
+          done
+          if [ "$found" != true ]; then
+            pnpm exec playwright install chromium-headless-shell
+          fi
+      - name: Capture labelled CLI and JSON output with the shared viewport
+        run: |
+          timeout 90 node config/review-linear-members.capture.mjs | tee "$LINEAR_MEMBERS_OUTPUT/screenshot.log"
+      - name: Remove only external validation scripts and verify unchanged source
+        if: always()
+        run: |
+          python3 - <<'CLEANUP'
+          from pathlib import Path
+          for part, suffix in [('repro', 'ts'), ('capture', 'mjs')]:
+              Path(f'config/review-linear-members.{part}.{suffix}').unlink(missing_ok=True)
+          CLEANUP
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload actual output, screenshots, and gate receipts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: linear-members-${{ matrix.mode }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/linear-members/captured-cli.txt
+            ${{ runner.temp }}/linear-members/captured-cli-json.txt
+            ${{ runner.temp }}/linear-members/provider-fixture.json
+            ${{ runner.temp }}/linear-members/controls.json
+            ${{ runner.temp }}/linear-members/production.log
+            ${{ runner.temp }}/linear-members/*.png
+            ${{ runner.temp }}/linear-members/screenshot.json
+            ${{ runner.temp }}/linear-members/screenshot.log
+            ${{ runner.temp }}/linear-members-changed-gate.log
+            ${{ runner.temp }}/linear-members-pre-commit.log
