@@ -36,14 +36,19 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ matrix.source }}
-          fetch-depth: 1
+          fetch-depth: 2
           persist-credentials: false
       - name: Verify source and install isolated UI tools
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
           git diff --exit-code
-          bash .github/scripts/install-ubuntu-apt-packages.sh build-essential fonts-noto-cjk openssh-client python3 ripgrep xvfb zsh openbox x11-utils xdotool
+          for source in /etc/apt/apt-mirrors.txt /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+            if [ -f "$source" ]; then
+              sudo sed -i -E 's#https?://[a-z0-9.-]+\.ec2\.archive\.ubuntu\.com/ubuntu#https://archive.ubuntu.com/ubuntu#g' "$source"
+            fi
+          done
+          bash .github/scripts/install-ubuntu-apt-packages.sh --no-install-recommends build-essential fonts-noto-cjk openssh-client python3 ripgrep xvfb zsh openbox x11-utils xdotool
       - name: Install frozen dependencies and Node natives
         uses: ./.github/actions/install-node-dependencies
         id: deps
@@ -55,6 +60,28 @@ jobs:
           cache-electron-package: 'true'
       - name: Install frozen mobile dependencies
         uses: ./.github/actions/install-mobile-dependencies
+      - name: Diagnose existing workspace menu test on each source
+        run: |
+          timeout 300 pnpm test src/renderer/src/components/bots/workspace-agent-resolution.test.tsx --maxWorkers=2 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/workspace-menu-test.json" 2>&1 | tee "$RUNNER_TEMP/workspace-menu-test.log"
+      - name: Recheck required Qoder gate on exact candidate
+        if: matrix.case == 'present'
+        run: |
+          timeout 1200 pnpm check:changed --base=f919565bf5ecab2596dbfb01ad602712b67b7420 --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/qoder-full-gate.log"
+          timeout 300 pnpm test src/main/qoder-cn/qoder-cn-acp-launch-spec.test.ts --maxWorkers=2 | tee "$RUNNER_TEMP/qoder-registration.log"
+      - name: Execute original candidate pre-commit hook
+        if: matrix.case == 'present'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name Afloat16
+          git config user.email 132809511+Afloat16@users.noreply.github.com
+          git reset --soft f919565bf5ecab2596dbfb01ad602712b67b7420
+          git commit -m "ci: verify Qoder contribution hook" | tee "$RUNNER_TEMP/qoder-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git checkout --detach "$SOURCE_SHA"
       - name: Rebuild this exact source for E2E
         env:
           VITE_EXPOSE_STORE: 'true'
@@ -189,3 +216,7 @@ jobs:
           path: |
             test-results/
             ${{ runner.temp }}/qoder-visual.log
+            ${{ runner.temp }}/workspace-menu-test.*
+            ${{ runner.temp }}/qoder-full-gate.log
+            ${{ runner.temp }}/qoder-registration.log
+            ${{ runner.temp }}/qoder-pre-commit.log
