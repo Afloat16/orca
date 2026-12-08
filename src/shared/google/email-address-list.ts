@@ -2,7 +2,15 @@
 // <; (comments) and <angle-addrs> may hold commas too. Only the angle-addr, or a bare address, is real.
 
 // `blank`: nothing but whitespace and comments; `unclosed`: a quote, comment or <...> never ends.
-type Scanned = { outside: string; lastAngle: string | null; blank: boolean; unclosed: boolean }
+type Scanned = {
+  outside: string
+  lastAngle: string | null
+  blank: boolean
+  unclosed: boolean
+  angleCount: number
+  angleStart: number
+  angleEnd: number
+}
 
 // Walks one header, dropping comments, keeping quoted text where it stands, and calling `at` for
 // each char outside quotes, comments and angle brackets.
@@ -14,6 +22,9 @@ function scan(
   let outside = ''
   let lastAngle: string | null = null
   let angle: string | null = null
+  let angleCount = 0
+  let angleStart = -1
+  let angleEnd = -1
   let quoted = false
   let comment = 0
   let commentStart = 0
@@ -56,18 +67,29 @@ function scan(
     } else if (angle !== null) {
       if (char === '>') {
         lastAngle = angle
+        angleEnd = i + 1
         angle = null
       } else {
         angle += char
       }
     } else if (char === '<') {
+      angleCount += 1
+      angleStart = i
       angle = ''
     } else {
       outside += char
       at?.(i)
     }
   }
-  return { outside, lastAngle, blank, unclosed: quoted || comment > 0 || angle !== null }
+  return {
+    outside,
+    lastAngle,
+    blank,
+    unclosed: quoted || comment > 0 || angle !== null,
+    angleCount,
+    angleStart,
+    angleEnd
+  }
 }
 
 /** Remove structured address comments, preserving parentheses inside quoted names. */
@@ -84,8 +106,11 @@ export function withoutAddressComments(entry: string): string {
 // A group name holds no address, so a colon after an address stays for validation to reject
 // rather than silently dropping that address.
 function isGroupName(prefix: string): boolean {
-  const { outside, lastAngle, blank } = scan(prefix)
-  return !blank && lastAngle === null && !outside.includes('@')
+  let hasAddress = false
+  const { lastAngle, blank } = scan(prefix, (index) => {
+    hasAddress ||= prefix[index] === '@'
+  })
+  return !blank && lastAngle === null && !hasAddress
 }
 
 /**
@@ -133,13 +158,80 @@ export function mailboxAddress(entry: string): string | null {
   if (unclosed) {
     return null
   }
-  // A group name splitAddresses kept (`"a@b": x@y;`) prefixes it; an obsolete route (`<@relay:a@x.com>`) its hops.
+  // An unsplit group prefixes the address; an obsolete route (`<@relay:a@x.com>`) its hops.
   const raw = lastAngle ?? outside.replace(/;\s*$/, '')
   const address = raw
     .slice(raw.lastIndexOf(':') + 1)
     .trim()
     .toLowerCase()
   return /^[^\s@]+@[^\s@"]+$/.test(address) ? address : null
+}
+
+function mailboxName(text: string, allowEmpty = false): boolean {
+  let invalid = false
+  const { blank, unclosed, angleCount } = scan(text, (index) => {
+    invalid ||= /[@<>:;,]/.test(text[index] ?? '')
+  })
+  return !unclosed && !invalid && angleCount === 0 && (allowEmpty || !blank)
+}
+
+/** Validate a complete input mailbox without changing permissive header extraction. */
+export function validatedMailboxAddress(entry: string): string | null {
+  const text = entry.trim()
+  if (/^[^\s@<>]+@\[[^\s@[\]<>]+\]$/.test(text)) {
+    return text.toLowerCase()
+  }
+  let colon = -1
+  let semicolon = -1
+  let invalid = false
+  let scanned = scan(entry, (index) => {
+    const char = entry[index]
+    if (char === ':') {
+      invalid ||= colon !== -1
+      colon = index
+    } else if (char === ';') {
+      invalid ||= semicolon !== -1
+      semicolon = index
+    } else if (char === ',') {
+      invalid = true
+    }
+  })
+  if (scanned.unclosed || invalid || scanned.angleCount > 1) {
+    return null
+  }
+  let mailbox = entry
+  if (colon !== -1) {
+    if (
+      semicolon < colon ||
+      !mailboxName(entry.slice(0, colon)) ||
+      !scan(entry.slice(semicolon + 1)).blank
+    ) {
+      return null
+    }
+    mailbox = entry.slice(colon + 1, semicolon)
+    scanned = scan(mailbox)
+  } else if (semicolon !== -1) {
+    return null
+  }
+  let raw = scanned.lastAngle ?? scanned.outside
+  if (scanned.angleCount === 1) {
+    if (
+      !mailboxName(mailbox.slice(0, scanned.angleStart), true) ||
+      !scan(mailbox.slice(scanned.angleEnd)).blank
+    ) {
+      return null
+    }
+    if (raw.trimStart().startsWith('@')) {
+      const route =
+        /^\s*@(?:\[[^\]\s@<>]+\]|[^\s@<>(),;:]+)(?:\s*,\s*@(?:\[[^\]\s@<>]+\]|[^\s@<>(),;:]+))*\s*:/.exec(raw)
+      if (!route) {
+        return null
+      }
+      raw = raw.slice(route[0].length)
+    }
+  }
+  const address = raw.trim().toLowerCase()
+  return !/[<>]/.test(address) && /^[^\s@]+@[^\s@]+$/.test(address) ? address : null
 }
 
 /** The real addresses in an address header, lowercased. */
