@@ -1,0 +1,46 @@
+name: Export existing verification screenshots
+on:
+  push:
+    branches: [validate/batch2-proof-export-20261208]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  export:
+    name: qoder-${{ matrix.mode }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: before
+            run: 48116541944
+            artifact: 16192293616
+          - mode: after
+            run: 48119347719
+            artifact: 16195271267
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          repository: Afloat16/orca
+          run-id: ${{ matrix.run }}
+          artifact-ids: ${{ matrix.artifact }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: proof
+      - name: Print original screenshots with checksums
+        env:
+          PROOF_LABEL: ${{ matrix.mode }}
+        run: |
+          python - <<'PY'
+          import pathlib,os,json,hashlib,base64
+          images=sorted(pathlib.Path('proof').rglob('*.png'))
+          assert images, 'No original screenshot in the existing artifact'
+          for p in images:
+              data=p.read_bytes()
+              print('PROOF_PNG_BEGIN '+json.dumps({'label':os.environ['PROOF_LABEL'],'path':str(p),'sha256':hashlib.sha256(data).hexdigest(),'bytes':len(data)}))
+              encoded=base64.b64encode(data).decode()
+              for i in range(0,len(encoded),4096): print('PROOF_PNG_DATA '+encoded[i:i+4096])
+              print('PROOF_PNG_END '+str(p))
+          PY
