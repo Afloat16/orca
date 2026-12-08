@@ -83,9 +83,10 @@ jobs:
           assert.equal(report.numRuntimeErrorTestSuites ?? 0, 0)
           const failed = report.testResults.flatMap(result => result.assertionResults).filter(result => result.status === 'failed')
           assert.equal(failed.length, 1)
+          assert.equal(failed[0].fullName, 'treats ordinary and recurring cancelled tombstones as unavailable while retaining confirmed events')
           const messages = failed.flatMap(test => test.failureMessages).join('\n')
           assert.match(messages, /promise resolved/)
-          assert.match(messages, /calendar:primary:event:deleted/)
+          assert.match(messages, /instead of rejecting/)
           console.log('The unchanged regression exposes a cancelled tombstone returned as an available event; existing calendar controls pass')
           JS
           git diff --exit-code
