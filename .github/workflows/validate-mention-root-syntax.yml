@@ -1,0 +1,169 @@
+name: Verify mention root path syntax
+on:
+  push:
+    branches: [validate/mention-root-syntax-61611-20261209]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    name: ${{ matrix.mode }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - mode: before
+            source: 36484fffe6f4ea5734d72451768c59dd9ce21ff6
+            tree: 0f2ddc0e135d45acc6aa929eea9959ae95c46136
+          - mode: after
+            source: 8827997118244a6f5d056f6fbf2cacb0e2a021df
+            tree: 02b142b625b77356f86b58eb94ff71d9cc0e9cfc
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: ${{ matrix.source }}
+      SOURCE_TREE: ${{ matrix.tree }}
+      PREVIOUS_SHA: 36484fffe6f4ea5734d72451768c59dd9ce21ff6
+      BASE_SHA: 7118f0dff65cfd268c51f72a890705f16c23afd3
+      VITE_MENTION_REVIEW_MODE: ${{ matrix.mode }}
+      EXPECTED_FILES: '["src/renderer/src/components/native-chat/NativeChatPickerGroupHeading.tsx","src/renderer/src/components/native-chat/composer/pickers/NativeChatAutocompleteMenus.tsx","src/renderer/src/components/native-chat/composer/pickers/NativeChatOpenFiles.fixture.tsx","src/renderer/src/components/native-chat/composer/pickers/native-chat-open-file-mentions.ts","src/renderer/src/components/native-chat/composer/pickers/use-native-chat-mention-files.ts","src/renderer/src/i18n/locales/en.json","src/shared/native-chat/input/composer/native-chat-mention-folder.test.ts","src/shared/native-chat/input/composer/native-chat-mention-folder.ts"]'
+    steps:
+      - name: Checkout exact production source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.source }}
+          fetch-depth: 12
+          persist-credentials: false
+      - name: Verify production source and whole PR scope
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git diff --exit-code
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          const actual = execFileSync('git', ['diff', '--name-only', process.env.BASE_SHA, 'HEAD'], { encoding: 'utf8' }).trim().split('\n').filter(Boolean).sort()
+          assert.deepEqual(actual, JSON.parse(process.env.EXPECTED_FILES).sort())
+          if (process.env.VITE_MENTION_REVIEW_MODE === 'after') {
+            assert.equal(execFileSync('git', ['rev-parse', 'HEAD^'], { encoding: 'utf8' }).trim(), process.env.PREVIOUS_SHA)
+            const delta = execFileSync('git', ['diff', '--name-only', process.env.PREVIOUS_SHA, 'HEAD'], { encoding: 'utf8' }).trim().split('\n').filter(Boolean)
+            assert.deepEqual(delta, ['src/renderer/src/components/native-chat/composer/pickers/use-native-chat-mention-files.ts'])
+          }
+          JS
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: matrix.mode == 'after'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Run original required changed-code gate
+        if: matrix.mode == 'after'
+        run: |
+          timeout 1200 pnpm check:changed --base="$BASE_SHA" --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/mention-changed-gate.log"
+      - name: Execute unmodified real pre-commit hook
+        if: matrix.mode == 'after'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "$HUSKY" != 0
+          git config user.name Afloat
+          git config user.email ShuffleMonkey@163.com
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: verify editor mention identity hook" | tee "$RUNNER_TEMP/mention-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Load isolated fixture after verifying production source
+        run: |
+          git fetch --depth=1 origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:.github/validation/NativeChatMentionRootSyntaxReview.fixture.tsx" > src/renderer/src/components/native-chat/composer/pickers/NativeChatMentionRootSyntaxReview.fixture.tsx
+      - name: Prepare headless fixture browser
+        run: |
+          if browser_path="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"; then
+            echo "ORCA_FIXTURES_BROWSER=$browser_path" >> "$GITHUB_ENV"
+            "$browser_path" --version
+          else
+            pnpm exec playwright install chromium-headless-shell
+          fi
+      - name: Exercise the same actual-picker oracle on both sources
+        run: |
+          set +e
+          timeout 360 pnpm fixtures:shot native-chat/composer/pickers/NativeChatMentionRootSyntaxReview --theme both --out "$RUNNER_TEMP/mention-visual" --json | tee "$RUNNER_TEMP/mention-fixtures.json"
+          fixture_exit=${PIPESTATUS[0]}
+          set -e
+          export FIXTURE_EXIT="$fixture_exit"
+          python3 - <<'PY'
+          import base64, json, os, pathlib
+          root = pathlib.Path(os.environ['RUNNER_TEMP'])
+          records = [json.loads(line) for line in (root / 'mention-fixtures.json').read_text().splitlines() if line.startswith('{')]
+          payload = records[-1]
+          results = payload['results']
+          scenarios = {'ordinarySubfolder', 'floatingSubfolder', 'windowsIdentity', 'posixCaseSensitive', 'posixLiteralBackslash', 'wslCaseSensitive', 'differentFloatingRoots', 'floatingLiteralBackslash'}
+          assert len(results) == 16, results
+          assert {(item['id'].split(':')[-1], item['theme']) for item in results} == {(case, theme) for case in scenarios for theme in ('light', 'dark')}
+          assert all(not item.get('pageErrors') for item in results), results
+          failures = [item for item in results if item.get('error')]
+          if os.environ['VITE_MENTION_REVIEW_MODE'] == 'before':
+              assert os.environ['FIXTURE_EXIT'] == '1', os.environ['FIXTURE_EXIT']
+              expected = {
+                  'posixLiteralBackslash': {
+                      'actual': sorted([r'dir\Name.md', 'dir/']),
+                      'expected': sorted([r'dir\Name.md', 'dir/Name.md', 'dir/'])
+                  },
+                  'floatingLiteralBackslash': {
+                      'actual': sorted(['notes.md', '/repo/list/dir/Name.md', '/repo/list/other.md']),
+                      'expected': sorted(['notes.md', r'/repo/list/dir\Name.md', '/repo/list/other.md'])
+                  }
+              }
+              assert len(failures) == 4, failures
+              assert {(item['id'].split(':')[-1], item['theme']) for item in failures} == {(case, theme) for case in expected for theme in ('light', 'dark')}
+              for item in failures:
+                  case = item['id'].split(':')[-1]
+                  prefix = case + ' paths: '
+                  assert item['error'].startswith(prefix), item
+                  assert json.loads(item['error'][len(prefix):]) == expected[case], item
+          else:
+              assert os.environ['FIXTURE_EXIT'] == '0', os.environ['FIXTURE_EXIT']
+              assert not failures, failures
+          images = sorted((root / 'mention-visual').glob('*.png'))
+          assert len(images) == 16 - len(failures), [p.name for p in images]
+          print(json.dumps({'source': os.environ['SOURCE_SHA'], 'mode': os.environ['VITE_MENTION_REVIEW_MODE'], 'sameOracleCases': 16, 'expectedCounterfactualFailures': len(failures), 'successfulCaptures': len(images), 'scenarios': sorted(scenarios), 'failures': failures}))
+          for path in [p for p in images if ('floatingLiteralBackslash' in p.name or 'differentFloatingRoots' in p.name) and '.light.' in p.name]:
+              print('SCREENSHOT_BEGIN ' + path.name)
+              encoded = base64.b64encode(path.read_bytes()).decode()
+              for offset in range(0, len(encoded), 2048):
+                  print(encoded[offset:offset+2048])
+              print('SCREENSHOT_END ' + path.name)
+          PY
+      - name: Stop fixture server and verify unchanged production source
+        if: always()
+        run: |
+          pnpm fixtures:shot --stop || true
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload review proof
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mention-root-syntax-${{ matrix.mode }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/mention-visual/
+            ${{ runner.temp }}/mention-fixtures.json
+            ${{ runner.temp }}/mention-changed-gate.log
+            ${{ runner.temp }}/mention-pre-commit.log
+
