@@ -1,0 +1,148 @@
+name: Verify Jira metadata and CLI review
+on:
+  push:
+    branches: [validate/jira-metadata-cli-20261209]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    name: ${{ matrix.mode }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - mode: before
+            source: 45fdabcbe48cdc3950fc86b4b27f234a09068eeb
+            tree: 51e234d8d846124d65122154eb851e2d21ec4eb7
+          - mode: after
+            source: 67d2c2f212a2b960b263a63c8d01720316f7f8f5
+            tree: d34b8d810e47cc7bd415d758d38494828e18b053
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: ${{ matrix.source }}
+      SOURCE_TREE: ${{ matrix.tree }}
+      BASE_SHA: 8af07af0336cd23d53afd551b009bdd5d385ae7b
+      JIRA_REVIEW_MODE: ${{ matrix.mode }}
+      VITE_JIRA_REVIEW_MODE: ${{ matrix.mode }}
+      EXPECTED_BEFORE: '["skill-guides/orca-jira.md","src/cli/discovery/command-scoped-flag-help.ts","src/cli/jira/jira-handler-group.ts","src/cli/jira/jira.ts","src/cli/skills/bundled-skill-guides.ts","src/cli/specs/jira.ts","src/main/jira/client.ts","src/main/jira/jira-description-field.ts","src/main/jira/jira-issue-create-metadata.ts","src/main/jira/jira-issue-mapping.ts","src/main/jira/jira-issue-media.ts","src/main/jira/jira-issue-mutations.ts","src/main/jira/jira-issue-read.ts","src/main/jira/site-credential-store.ts","src/main/runtime/construction/lazy-edge-command-bindings.ts","src/main/runtime/integrations/jira/runtime-jira-commands.ts","src/main/runtime/rpc/callers/teammate-method-classes.json","src/main/runtime/rpc/methods/integrations/jira/jira-connection-methods.ts","src/main/runtime/rpc/methods/integrations/jira/jira.ts","src/renderer/src/components/task-page/jira/creation/IssueDialog.tsx","src/renderer/src/components/task-page/jira/creation/task-page-jira-create-fields.ts","src/renderer/src/components/task-page/jira/creation/use-task-page-jira-creation-metadata.ts","src/renderer/src/components/task-page/jira/creation/use-task-page-jira-creation-projects.ts","src/renderer/src/runtime/jira/runtime-jira-connection-status.ts","src/shared/jira/jira-description-field.ts","src/shared/jira/jira-types.ts","src/shared/rpc-contract/jira/jira-params.ts","src/shared/rpc-contract/rpc-params-catalog.generated.ts"]'
+      EXPECTED_AFTER: '["skill-guides/orca-jira.md","src/cli/discovery/command-scoped-flag-help.ts","src/cli/jira/jira-handler-group.ts","src/cli/jira/jira-write.ts","src/cli/jira/jira.ts","src/cli/skills/bundled-skill-guides.ts","src/cli/specs/jira.ts","src/main/jira/client.ts","src/main/jira/jira-description-field.ts","src/main/jira/jira-issue-create-metadata.ts","src/main/jira/jira-issue-mapping.ts","src/main/jira/jira-issue-media.ts","src/main/jira/jira-issue-mutations.ts","src/main/jira/jira-issue-read.ts","src/main/jira/site-credential-store.ts","src/main/runtime/construction/lazy-edge-command-bindings.ts","src/main/runtime/integrations/jira/runtime-jira-commands.ts","src/main/runtime/rpc/callers/teammate-method-classes.json","src/main/runtime/rpc/methods/integrations/jira/jira-connection-methods.ts","src/main/runtime/rpc/methods/integrations/jira/jira.ts","src/renderer/src/components/task-page/jira/creation/IssueDialog.tsx","src/renderer/src/components/task-page/jira/creation/task-page-jira-create-fields.ts","src/renderer/src/components/task-page/jira/creation/use-task-page-jira-creation-metadata.ts","src/renderer/src/components/task-page/jira/creation/use-task-page-jira-creation-projects.ts","src/renderer/src/runtime/jira/runtime-jira-connection-status.ts","src/shared/jira/jira-description-field.ts","src/shared/jira/jira-types.ts","src/shared/rpc-contract/jira/jira-params.ts","src/shared/rpc-contract/rpc-params-catalog.generated.ts"]'
+    steps:
+      - name: Checkout exact production source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.source }}
+          fetch-depth: 10
+          persist-credentials: false
+      - name: Verify immutable production source and scope
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git diff --exit-code
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          const actual = execFileSync('git', ['diff', '--name-only', process.env.BASE_SHA, 'HEAD'], { encoding: 'utf8' }).trim().split('\n').filter(Boolean).sort()
+          assert.deepEqual(actual, JSON.parse(process.env.JIRA_REVIEW_MODE === 'after' ? process.env.EXPECTED_AFTER : process.env.EXPECTED_BEFORE).sort())
+          JS
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: matrix.mode == 'after'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Run original required changed-code gate
+        if: matrix.mode == 'after'
+        run: |
+          timeout 1200 pnpm check:changed --base="$BASE_SHA" --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/jira-review-changed-gate.log"
+      - name: Execute the unmodified real pre-commit hook
+        if: matrix.mode == 'after'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "$HUSKY" != 0
+          git config user.name Afloat16
+          git config user.email 132809511+Afloat16@users.noreply.github.com
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: verify Jira metadata and CLI review hook" | tee "$RUNNER_TEMP/jira-review-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Load isolated review drivers after the production gate
+        run: |
+          git fetch --depth=1 origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:.github/validation/jira-description-review-host.ts" > .jira-description-review-host.ts
+          git show "$GITHUB_SHA:.github/validation/JiraDescriptionReview.fixture.tsx" > src/renderer/src/components/task-page/jira/creation/JiraDescriptionReview.fixture.tsx
+          node --input-type=module <<'JS'
+          import { build } from 'esbuild'
+          import { resolve } from 'node:path'
+          await build({
+            entryPoints: ['.jira-description-review-host.ts'],
+            outfile: '.cache/jira-description-review-host.cjs',
+            bundle: true, platform: 'node', format: 'cjs', packages: 'external',
+            alias: { '@': resolve('src/renderer/src') }
+          })
+          JS
+      - name: Exercise actual CLI host storage HTTP metadata and issue creation
+        env:
+          JIRA_METADATA_OUT: src/renderer/src/components/task-page/jira/creation/JiraDescriptionReview.metadata.json
+        run: |
+          timeout 120 node .cache/jira-description-review-host.cjs | tee "$RUNNER_TEMP/jira-review-host-proof.json"
+      - name: Prepare headless fixture browser
+        run: |
+          if browser_path="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"; then
+            echo "ORCA_FIXTURES_BROWSER=$browser_path" >> "$GITHUB_ENV"
+            "$browser_path" --version
+          else
+            pnpm exec playwright install chromium-headless-shell
+          fi
+      - name: Run real dialog and metadata hook scenarios in both themes
+        run: |
+          timeout 360 pnpm fixtures:shot task-page/jira/creation/JiraDescriptionReview --theme both --out "$RUNNER_TEMP/jira-review-visual" --json | tee "$RUNNER_TEMP/jira-review-fixtures.json"
+          python3 - <<'PY'
+          import base64, os, pathlib
+          files = sorted(pathlib.Path(os.environ["RUNNER_TEMP"], "jira-review-visual").glob("*.png"))
+          assert len(files) == 20, f"Expected 20 actual-renderer captures, got {len(files)}"
+          chosen = [p for p in files if "staleChanged" in p.name or "staleAbsent" in p.name]
+          assert len(chosen) == 4, [p.name for p in files]
+          for path in chosen:
+              encoded = base64.b64encode(path.read_bytes()).decode()
+              print("SCREENSHOT_BEGIN " + path.name)
+              for offset in range(0, len(encoded), 2048):
+                  print(encoded[offset:offset+2048])
+              print("SCREENSHOT_END " + path.name)
+          PY
+      - name: Stop headless fixture server and verify source identity
+        if: always()
+        run: |
+          pnpm fixtures:shot --stop || true
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload review proof
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: jira-metadata-cli-review-${{ matrix.mode }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/jira-review-visual/
+            ${{ runner.temp }}/jira-review-fixtures.json
+            ${{ runner.temp }}/jira-review-host-proof.json
+            ${{ runner.temp }}/jira-review-changed-gate.log
+            ${{ runner.temp }}/jira-review-pre-commit.log
+            src/renderer/src/components/task-page/jira/creation/JiraDescriptionReview.metadata.json
