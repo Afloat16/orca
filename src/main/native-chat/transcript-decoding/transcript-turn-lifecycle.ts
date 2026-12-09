@@ -84,6 +84,10 @@ export function decodeClaudeTurnLifecycle(
     return { state: 'interrupted', turnId: interruptedMessageId, timestamp }
   }
   if (record.type === 'assistant') {
+    // Code Mode virtual tool rows describe activity inside a still-running turn.
+    if (record.isVirtual === true) {
+      return null
+    }
     const stripped = claudeMessageWithoutSyntheticText(record)
     if (!stripped) {
       return null
