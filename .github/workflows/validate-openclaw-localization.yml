@@ -1,0 +1,328 @@
+name: Validate OpenClaw viewer localization
+
+on:
+  push:
+    branches: [validate/openclaw-localization-60860-20261209]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-openclaw-copy-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  localization:
+    name: openclaw-${{ matrix.case }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include: [{"case":"before","source":"584b43931612a047f86628f5993c57fbb7baa067","tree":"96d3f1575c61c4695716b31f0ebb56f247a7e5df"},{"case":"fixed","source":"ca934f580de09f98bbd5fc1dd243fe66487a1411","tree":"ae39e73f06b8eaee75bbd961bbeba7bcc1fb7826"}]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: ${{ matrix.source }}
+      SOURCE_TREE: ${{ matrix.tree }}
+      BASE_SHA: 584b43931612a047f86628f5993c57fbb7baa067
+      EXPECTED_FILES: '["src/main/automations/external-managers/external-manager-discovery.ts","src/main/automations/external-managers/external-manager-local-command.ts","src/renderer/src/components/automations/external/ExternalAutomationManagers.tsx","src/renderer/src/components/automations/external/external-automation-error-copy.ts","src/renderer/src/components/automations/external/external-automation-source-availability.ts","src/renderer/src/components/automations/external/use-external-automation-actions.ts","src/renderer/src/i18n/locales/en.json","src/shared/automations/external/external-automation-failure-copy.ts"]'
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.source }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify source identity and scope
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          if [ "$SOURCE_SHA" != "$BASE_SHA" ]; then
+            test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+            node --input-type=module -e 'import assert from "node:assert/strict"; import {execFileSync} from "node:child_process"; assert.deepEqual(execFileSync("git",["diff","--name-only",process.env.BASE_SHA,"HEAD"],{encoding:"utf8"}).trim().split("\n").sort(),JSON.parse(process.env.EXPECTED_FILES).sort())'
+          fi
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: matrix.case == 'fixed'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Build real scoped discovery and renderer proof
+        run: |
+          export ORCA_VALIDATION_PROOF_DIR="$RUNNER_TEMP/openclaw-localization"
+          mkdir -p "$ORCA_VALIDATION_PROOF_DIR"
+          ln -s "$GITHUB_WORKSPACE/node_modules" "$ORCA_VALIDATION_PROOF_DIR/node_modules"
+          cat > "$ORCA_VALIDATION_PROOF_DIR/openclaw-render-proof.tsx" <<'OPENCLAW_PROOF'
+          import assert from 'node:assert/strict'
+          import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
+          import { join } from 'node:path'
+          import { tmpdir } from 'node:os'
+          import React from 'react'
+          import { renderToStaticMarkup } from 'react-dom/server'
+          import { createScopedExternalAutomations } from './src/main/automations/external-managers/scoped-external-automations'
+          import { ExternalAutomationManagerCache } from './src/main/automations/external-managers/external-automation-manager-cache'
+          import { ExternalAutomationProbeScheduler } from './src/main/automations/external-managers/external-automation-probe-scheduler'
+          import { ExternalAutomationManagers } from './src/renderer/src/components/automations/external/ExternalAutomationManagers'
+          import { getExternalAutomationActionDisabledMessage } from './src/renderer/src/components/automations/external/external-automation-source-availability'
+          import { i18n, translate } from './src/renderer/src/i18n/i18n'
+          
+          const mode = process.env.ORCA_VALIDATION_EXPECT
+          assert(mode === 'before' || mode === 'fixed')
+          const root = await mkdtemp(join(tmpdir(), 'orca-openclaw-copy-'))
+          const fixture = join(root, 'fixture.json')
+          const callsFile = join(root, 'calls.jsonl')
+          const bin = join(root, 'bin')
+          await mkdir(bin)
+          const executable = join(bin, 'openclaw')
+          await writeFile(executable, '#!' + process.execPath + '\n' + [
+            "const fs = require('node:fs')",
+            "const args = process.argv.slice(2)",
+            "fs.appendFileSync(process.env.ORCA_VALIDATION_OPENCLAW_CALLS, JSON.stringify(args) + '\\n')",
+            "const fixture = JSON.parse(fs.readFileSync(process.env.ORCA_VALIDATION_OPENCLAW_FIXTURE, 'utf8'))",
+            "if (args.join(' ') === 'status --json') {",
+            "  if (fixture.statusError) { console.error(fixture.statusError); process.exit(42) }",
+            "  console.log(JSON.stringify(fixture.status))",
+            "} else if (args.join(' ') === 'cron list --all --json') {",
+            "  console.log(JSON.stringify(fixture.inventory))",
+            "} else { console.error('Unexpected fixture command'); process.exit(43) }"
+          ].join('\n') + '\n', { mode: 0o755 })
+          process.env.PATH = bin + ':' + process.env.PATH
+          process.env.ORCA_VALIDATION_OPENCLAW_FIXTURE = fixture
+          process.env.ORCA_VALIDATION_OPENCLAW_CALLS = callsFile
+          
+          const owner = { authority: { kind: 'desktop' as const }, selector: { kind: 'self' as const } }
+          const scope = { owner, provider: 'openclaw' as const }
+          const localStatus = { gateway: { mode: 'local', urlSource: 'local loopback', misconfigured: false, url: 'ws://127.0.0.1:18789' } }
+          const copies = {
+            incompleteInventory: {
+              english: 'OpenClaw returned an incomplete automation job list. Manage these jobs in OpenClaw.',
+              french: 'Inventaire incomplet OpenClaw'
+            },
+            localGatewayRequired: {
+              english: 'OpenClaw must resolve to a local loopback Gateway to manage automations on this computer.',
+              french: 'Passerelle locale requise'
+            },
+            invalidInventory: {
+              english: 'OpenClaw returned an invalid automation job list.',
+              french: 'Inventaire OpenClaw invalide'
+            }
+          }
+          i18n.addResourceBundle('fr', 'translation', {
+            automations: { external: { errors: Object.fromEntries(Object.entries(copies).map(([key, copy]) => [key, copy.french])) } }
+          })
+          const failures: string[] = []
+          function localizedInvariant(name: string, run: () => void): void {
+            let failure: unknown
+            try {
+              run()
+            } catch (error) {
+              failure = error
+            }
+            if (mode === 'before') {
+              assert(failure instanceof assert.AssertionError, 'the preceding source must fail this exact localization invariant')
+              failures.push(name)
+              console.log(JSON.stringify({ expectedBaselineFailure: name, message: failure.message }))
+            } else if (failure !== undefined) {
+              throw failure
+            }
+          }
+          function newApi() {
+            return createScopedExternalAutomations({
+              registry: { getSshTargets: () => [] },
+              scheduler: new ExternalAutomationProbeScheduler(),
+              cache: new ExternalAutomationManagerCache()
+            })
+          }
+          const render = (manager) => renderToStaticMarkup(
+            <ExternalAutomationManagers managers={[{ scope, manager }]} now={0} runningActionKey={null} onAction={() => {}} />
+          )
+          const commands = async () => (await readFile(callsFile, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+          try {
+            for (const [key, data, expectedCommands] of [
+              ['incompleteInventory', { status: localStatus, inventory: { jobs: [], hasMore: true } }, [['status', '--json'], ['cron', 'list', '--all', '--json']]],
+              ['localGatewayRequired', { status: { gateway: { ...localStatus.gateway, mode: 'remote' } }, inventory: { jobs: [] } }, [['status', '--json']]],
+              ['invalidInventory', { status: localStatus, inventory: { unrelated: [] } }, [['status', '--json'], ['cron', 'list', '--all', '--json']]]
+            ]) {
+              await writeFile(fixture, JSON.stringify(data))
+              await writeFile(callsFile, '')
+              const api = newApi()
+              const result = await api.listManager(scope)
+              assert.equal(result.error, null)
+              const manager = result.manager
+              assert(manager)
+              assert.equal(manager.status, 'unavailable')
+              assert.equal(manager.canManage, false)
+              assert.equal(manager.error, 'Error: ' + copies[key].english)
+              assert.deepEqual(await commands(), expectedCommands)
+              await i18n.changeLanguage('fr')
+              localizedInvariant(key + ': rendered manager', () => {
+                assert(render(manager).includes(copies[key].french), 'rendered manager must show viewer-language copy')
+              })
+              localizedInvariant(key + ': disabled action', () => {
+                assert.equal(getExternalAutomationActionDisabledMessage({ manager }, translate), copies[key].french)
+              })
+              const cached = await api.listManager(scope)
+              assert.equal(cached.manager, manager)
+              assert.deepEqual(await commands(), expectedCommands)
+              await i18n.changeLanguage('en')
+              assert(render(manager).includes(copies[key].english), 'missing translation must keep the English fallback')
+              if (key === 'incompleteInventory') {
+                await i18n.changeLanguage('en-XA')
+                localizedInvariant(key + ': pseudo locale', () => {
+                  assert(render(manager).includes('[' + copies[key].english + ']'), 'pseudo locale must reach cached manager text')
+                })
+              }
+              console.log(JSON.stringify({ scenario: key, hostFallbackUnchanged: true, cachedLanguageSwitch: true, commands: expectedCommands }))
+            }
+          
+            await writeFile(fixture, JSON.stringify({ statusError: 'provider fixture diagnostic' }))
+            await writeFile(callsFile, '')
+            const unknown = (await newApi().listManager(scope)).manager
+            assert(unknown)
+            await i18n.changeLanguage('fr')
+            assert.equal(unknown.error, 'Error: provider fixture diagnostic')
+            assert(render(unknown).includes(unknown.error))
+            assert.equal(getExternalAutomationActionDisabledMessage({ manager: unknown }, translate), unknown.error)
+            assert.deepEqual(await commands(), [['status', '--json']])
+          
+            await writeFile(fixture, JSON.stringify({ status: localStatus, inventory: { jobs: [], hasMore: false } }))
+            await writeFile(callsFile, '')
+            const healthy = (await newApi().listManager(scope)).manager
+            assert(healthy)
+            assert.equal(healthy.status, 'available')
+            assert.equal(healthy.canManage, true)
+            assert.equal(healthy.error, null)
+            assert.equal(getExternalAutomationActionDisabledMessage({ manager: healthy }, translate), null)
+            assert.deepEqual(await commands(), [['status', '--json'], ['cron', 'list', '--all', '--json']])
+          
+            if (mode === 'fixed') {
+              assert(proofLocalize)
+              for (const message of [
+                copies.localGatewayRequired.english,
+                "Error invoking remote method 'automations:runExternalActionForOwner': Error: " + copies.localGatewayRequired.english
+              ]) {
+                assert.equal(proofLocalize(message, translate), copies.localGatewayRequired.french)
+              }
+              const unknownWrapped = "Error invoking remote method 'automations:runExternalActionForOwner': Error: provider detail"
+              assert.equal(proofLocalize(unknownWrapped, translate), unknownWrapped)
+              console.log(JSON.stringify({ actionErrorTransportFormsLocalized: true, unknownWrappedProviderPreserved: true }))
+            }
+          
+            assert.deepEqual(failures, mode === 'before' ? [
+              'incompleteInventory: rendered manager',
+              'incompleteInventory: disabled action',
+              'incompleteInventory: pseudo locale',
+              'localGatewayRequired: rendered manager',
+              'localGatewayRequired: disabled action',
+              'invalidInventory: rendered manager',
+              'invalidInventory: disabled action'
+            ] : [])
+            console.log(JSON.stringify({ mode, expectedLocalizationFailures: failures.length, unknownProviderPreserved: true, healthyInventoryPreserved: true }))
+          } finally {
+            await rm(root, { recursive: true, force: true })
+          }
+          OPENCLAW_PROOF
+          cat > "$ORCA_VALIDATION_PROOF_DIR/openclaw-render-build.mjs" <<'OPENCLAW_BUILD'
+          import { build } from 'esbuild'
+          import { existsSync } from 'node:fs'
+          import { readFile, mkdir } from 'node:fs/promises'
+          import { resolve, join } from 'node:path'
+          import { pathToFileURL } from 'node:url'
+          const root = process.cwd()
+          const proof = process.env.ORCA_VALIDATION_PROOF_DIR
+          await mkdir(proof, { recursive: true })
+          const helper = './src/renderer/src/components/automations/external/external-automation-error-copy'
+          const declaration = existsSync(join(root, helper + '.ts'))
+            ? "import { getExternalAutomationErrorMessage as proofLocalize } from " + JSON.stringify(helper)
+            : 'const proofLocalize = null'
+          await build({
+            stdin: {
+              contents: declaration + '\n' + await readFile(join(proof, 'openclaw-render-proof.tsx'), 'utf8'),
+              sourcefile: 'openclaw-render-proof.tsx',
+              resolveDir: root,
+              loader: 'tsx'
+            },
+            absWorkingDir: root,
+            tsconfig: join(root, 'config/tsconfig.web.json'),
+            bundle: true,
+            packages: 'external',
+            platform: 'node',
+            target: 'node24',
+            format: 'esm',
+            outfile: join(proof, 'proof.mjs'),
+            banner: { js: "import { createRequire as proofCreateRequire } from 'node:module'; const require = proofCreateRequire(import.meta.url);" },
+            plugins: [{
+              name: 'catalog-asset-urls',
+              setup(pluginBuild) {
+                pluginBuild.onResolve({ filter: /\.json\?url$/ }, (args) => ({
+                  path: resolve(args.resolveDir, args.path.slice(0, -4)), namespace: 'catalog-url'
+                }))
+                pluginBuild.onLoad({ filter: /.*/, namespace: 'catalog-url' }, (args) => ({
+                  contents: 'export default ' + JSON.stringify(pathToFileURL(args.path).href), loader: 'js'
+                }))
+              }
+            }]
+          })
+          OPENCLAW_BUILD
+          node "$ORCA_VALIDATION_PROOF_DIR/openclaw-render-build.mjs"
+      - name: Verify viewer localization through real production entries
+        env:
+          ORCA_VALIDATION_EXPECT: ${{ matrix.case }}
+        run: |
+          timeout 180 node "$RUNNER_TEMP/openclaw-localization/proof.mjs" | tee "$RUNNER_TEMP/openclaw-copy-proof.log"
+      - name: Verify canonical English catalogs without source drift
+        if: matrix.case == 'fixed'
+        run: |
+          pnpm run sync:localization-catalog
+          pnpm run sync:localization-runtime-catalog
+          git diff --stat
+          git diff --exit-code | tee "$RUNNER_TEMP/catalog-sync.diff"
+      - name: Run required repository changed-code gate
+        if: matrix.case == 'fixed'
+        run: |
+          timeout 1200 pnpm check:changed --base="$BASE_SHA" --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/openclaw-changed-gate.log"
+      - name: Execute original pre-commit hook
+        if: matrix.case == 'fixed'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name Afloat
+          git config user.email ShuffleMonkey@163.com
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: verify OpenClaw localization hook" | tee "$RUNNER_TEMP/openclaw-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Verify unchanged contribution source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload precise validation receipts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: openclaw-copy-${{ matrix.case }}-${{ matrix.source }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/openclaw-copy-proof.log
+            ${{ runner.temp }}/catalog-sync.diff
+            ${{ runner.temp }}/openclaw-changed-gate.log
+            ${{ runner.temp }}/openclaw-pre-commit.log
