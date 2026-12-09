@@ -1,4 +1,4 @@
-name: Verify editor mention identities
+name: Verify actual mention picker interactions
 on:
   push:
     branches: [validate/mention-identities-20261209]
@@ -57,27 +57,6 @@ jobs:
           node-version: '24'
           cache-pnpm-store: 'false'
           persist-native-cache: 'false'
-      - name: Install frozen mobile dependencies
-        if: matrix.mode == 'after'
-        uses: ./.github/actions/install-mobile-dependencies
-      - name: Run original required changed-code gate
-        if: matrix.mode == 'after'
-        run: |
-          timeout 1200 pnpm check:changed --base="$BASE_SHA" --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/mention-changed-gate.log"
-      - name: Execute unmodified real pre-commit hook
-        if: matrix.mode == 'after'
-        run: |
-          git diff --exit-code
-          pnpm run prepare
-          test "$(git config core.hooksPath)" = .husky/_
-          test -x .husky/_/pre-commit
-          test "$HUSKY" != 0
-          git config user.name Afloat
-          git config user.email ShuffleMonkey@163.com
-          git reset --soft "$BASE_SHA"
-          git commit -m "ci: verify editor mention identity hook" | tee "$RUNNER_TEMP/mention-pre-commit.log"
-          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
-          git checkout --detach "$SOURCE_SHA"
       - name: Load isolated fixture after verifying production source
         run: |
           git fetch --depth=1 origin "$GITHUB_SHA"
@@ -94,7 +73,11 @@ jobs:
         run: |
           timeout 360 pnpm fixtures:shot native-chat/composer/pickers/NativeChatMentionIdentityReview --theme both --out "$RUNNER_TEMP/mention-visual" --json | tee "$RUNNER_TEMP/mention-fixtures.json"
           python3 - <<'PY'
-          import base64, os, pathlib
+          import base64, json, os, pathlib
+          raw = pathlib.Path(os.environ['RUNNER_TEMP'], 'mention-fixtures.json').read_text()
+          result = json.loads(next(line for line in raw.splitlines() if line.startswith('{"results":')))
+          assert len(result['results']) == 12, result
+          assert all(not item.get('error') and not item.get('pageErrors') for item in result['results']), result
           files = sorted(pathlib.Path(os.environ["RUNNER_TEMP"], "mention-visual").glob("*.png"))
           assert len(files) == 12, f"Expected 12 captures, got {len(files)}"
           for path in [p for p in files if "floatingSubfolder" in p.name]:

@@ -39,15 +39,22 @@ function file(filePath: string, overrides: Partial<OpenFile> = {}): OpenFile {
 }
 
 let resetComposer = () => {}
+let prepareCaret = () => {}
 
 function OpenFilesComposer({ worktreeId }: { worktreeId: string }): React.JSX.Element {
   const withBots = false
   const appearance = useNativeChatStoreAppearanceStyle()
   const [draft, setDraft] = useState('Ask about @')
   const [caret, setCaret] = useState(draft.length)
-  resetComposer = () => { setDraft('Ask about @'); setCaret('Ask about @'.length) }
   const [activeSuggestion, setActiveSuggestion] = useState(0)
   const input = useRef<NativeChatComposerInput>(null)
+  prepareCaret = () => input.current?.setSelectionRange('Ask about @'.length, 'Ask about @'.length)
+  resetComposer = () => {
+    if (input.current) input.current.value = 'Ask about @'
+    prepareCaret()
+    setDraft('Ask about @')
+    setCaret('Ask about @'.length)
+  }
   const disabledRef = useRef(false)
   const skillOriginRef = useRef<string | null>(null)
   const autocomplete = deriveComposerAutocomplete(draft, caret, [])
@@ -202,7 +209,8 @@ function scene(config: Scene) {
         if (index < 0) throw new Error('Missing selected path: ' + config.pick)
         const option = frame.ownerDocument.getElementById('open-file-mentions-option-' + index)
         if (!option) throw new Error('Missing real picker option: ' + config.pick)
-        option.click()
+        prepareCaret()
+        option.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse', isPrimary: true }))
         await waitFor(() => root().dataset.fixtureDraft!.trim() === config.draft, config.name + ' selection')
         equal(root().dataset.fixtureDraft!.trim(), config.draft, config.name + ' inserted token')
         resetComposer()
