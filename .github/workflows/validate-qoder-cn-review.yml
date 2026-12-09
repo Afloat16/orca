@@ -114,8 +114,8 @@ jobs:
           const failures = result.testResults.flatMap(file => file.assertionResults).filter(test => test.status === 'failed')
           assert.equal(failures.length, 1)
           assert.equal(failures[0].fullName.trim(), 'imports only the selected CN store and validates the provider identity and workspace')
-          assert.match(failures[0].failureMessages.join('\n'), /qoder-tmp-real/)
-          assert.match(failures[0].failureMessages.join('\n'), /qoder-tmp-link/)
+          assert.match(failures[0].failureMessages.join('\n'), /qoder-tmp-rea(?:l|…)/)
+          assert.match(failures[0].failureMessages.join('\n'), /qoder-tmp-lin(?:k|…)/)
           console.log('Previous lexical-path assertion: one expected path mismatch and four passing controls.')
           JS
           git diff --exit-code
