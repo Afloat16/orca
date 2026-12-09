@@ -1,0 +1,167 @@
+name: Verify blame policy races and inferred WSL context
+on:
+  push:
+    branches: [validate/blame-policy-review-61639-20261209]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    name: ${{ matrix.mode }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - mode: before
+            source: 726868c7fbcaab59c8f62fd4348266a6871bd45b
+            tree: 39031e350ce2fcf4bb372a859f9da62a5d87ef2c
+          - mode: after
+            source: 2a4db20896ac7b17323c8eb89504f24eb9f88366
+            tree: 595216b9c74c106544362d3bcce734172fd25a91
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: ${{ matrix.source }}
+      SOURCE_TREE: ${{ matrix.tree }}
+      BASE_SHA: 7118f0dff65cfd268c51f72a890705f16c23afd3
+      PREVIOUS_SHA: 726868c7fbcaab59c8f62fd4348266a6871bd45b
+      REVIEW_MODE: ${{ matrix.mode }}
+      EXPECTED_FILES: '["src/main/git/source-control/blame/git-blame-ignore-revisions.test.ts","src/main/git/source-control/blame/git-blame-ignore-revisions.ts","src/main/git/source-control/blame/git-blame-read.ts","src/main/git/source-control/input-stamps/stamped-git-config-parser.ts","src/main/git/source-control/input-stamps/stamped-git-config.ts","src/renderer/src/components/editor/blame/use-monaco-git-blame.ts","src/renderer/src/components/status-bar/GitBlameIgnoreRevisions.fixture.tsx","src/shared/git/blame/git-blame-types.ts"]'
+    steps:
+      - name: Checkout exact contribution source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.source }}
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Verify immutable source identity and contribution scope
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git diff --exit-code
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          const paths = base => execFileSync('git', ['diff', '--name-only', base, 'HEAD'], { encoding: 'utf8' }).trim().split('\n').filter(Boolean).sort()
+          assert.deepEqual(paths(process.env.BASE_SHA), JSON.parse(process.env.EXPECTED_FILES).sort())
+          if (process.env.REVIEW_MODE === 'after') {
+            assert.equal(execFileSync('git', ['rev-parse', 'HEAD^'], { encoding: 'utf8' }).trim(), process.env.PREVIOUS_SHA)
+            assert.deepEqual(paths(process.env.PREVIOUS_SHA), ['src/main/git/source-control/blame/git-blame-ignore-revisions.ts', 'src/main/git/source-control/blame/git-blame-read.ts'])
+          }
+          JS
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Load isolated public getBlame review proof
+        run: |
+          git fetch --depth=1 origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:.github/validation/blame-policy-review-proof.test.ts" > src/main/git/source-control/blame/blame-policy-review.validation.test.ts
+      - name: Prove config races and inferred-distro behavior against real Git
+        run: |
+          set +e
+          timeout 240 pnpm test src/main/git/source-control/blame/blame-policy-review.validation.test.ts --maxWorkers=2 --reporter=verbose --reporter=json --outputFile.json="$RUNNER_TEMP/blame-policy-tests.json" | tee "$RUNNER_TEMP/blame-policy-tests.log"
+          proof_status=${PIPESTATUS[0]}
+          set -e
+          export PROOF_STATUS="$proof_status"
+          python3 - <<'PY'
+          import json, os, pathlib, re
+          report = json.loads(pathlib.Path(os.environ['RUNNER_TEMP'], 'blame-policy-tests.json').read_text())
+          tests = [test for suite in report['testResults'] for test in suite['assertionResults']]
+          expected_failures = {
+              'pins the empty policy across a real config enable/disable ABA during blame',
+              'does not cache attribution under a configured policy that changed and changed back',
+              'reads the inferred UNC distro policy after drvfs root translation',
+          }
+          assert len(tests) == 5, tests
+          failed = {test['title'] for test in tests if test['status'] == 'failed'}
+          passed = [test['title'] for test in tests if test['status'] == 'passed']
+          if os.environ['REVIEW_MODE'] == 'before':
+              assert os.environ['PROOF_STATUS'] == '1', os.environ['PROOF_STATUS']
+              assert failed == expected_failures, (failed, tests)
+              assert len(passed) == 2, tests
+              for test in tests:
+                  if test['status'] == 'failed':
+                      failure = '\n'.join(test.get('failureMessages', []))
+                      assert 'AssertionError' in failure and 'to match object' in failure.lower(), failure
+              log = pathlib.Path(os.environ['RUNNER_TEMP'], 'blame-policy-tests.log').read_text()
+              log = re.sub(r'\x1b\[[0-9;]*m', '', log)
+              receipts = {row['case']: row for row in (json.loads(line.split('BLAME_REVIEW_OBSERVATION ', 1)[1]) for line in log.splitlines() if 'BLAME_REVIEW_OBSERVATION ' in line)}
+              authors = lambda result: [commit['author'] for commit in result.get('commits', [])]
+              empty = receipts['empty-aba']
+              assert authors(empty['first']) == authors(empty['again']) == empty['actualAuthors'] == ['Original'], empty
+              assert empty['crossed'] == 1, empty
+              active = receipts['configured-aba']
+              assert authors(active['first']) == ['Formatter Two'] and active['restored'] == {'kind': 'unchanged'}, active
+              assert active['crossed'] == active['blameReads'] == 1, active
+              wsl = receipts['inferred-distro']
+              assert authors(wsl['first']) == ['Original'] and wsl['changed'] == {'kind': 'unchanged'}, wsl
+              assert wsl['policyReads'] and all(read['distro'] is None for read in wsl['policyReads']), wsl
+              print('Exact old-source counterexamples: 3 assertion failures; 2 unchanged controls passed.')
+          else:
+              assert os.environ['PROOF_STATUS'] == '0', os.environ['PROOF_STATUS']
+              assert not failed and len(passed) == 5, tests
+              print('Exact candidate: 5/5 public getBlame review cases passed.')
+          print('Native races/fallback use real Git and real filesystem; UNC/drive transport is simulated with real Git-backed configs, not a Windows/WSL execution claim.')
+          PY
+      - name: Remove validation-only source
+        if: always()
+        run: |
+          rm -f src/main/git/source-control/blame/blame-policy-review.validation.test.ts
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Run original focused blame invariants
+        if: matrix.mode == 'after'
+        run: |
+          timeout 240 pnpm test src/main/git/source-control/blame/git-blame-ignore-revisions.test.ts src/main/git/source-control/blame/git-blame-utf8-encoding.test.ts --maxWorkers=2 | tee "$RUNNER_TEMP/blame-original-tests.log"
+      - name: Install frozen mobile dependencies
+        if: matrix.mode == 'after'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Run original changed-code gate over the full contribution
+        if: matrix.mode == 'after'
+        run: |
+          timeout 1200 pnpm check:changed --base="$BASE_SHA" --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/blame-policy-changed-gate.log"
+      - name: Execute unmodified real contribution pre-commit hook
+        if: matrix.mode == 'after'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name Afloat
+          git config user.email ShuffleMonkey@163.com
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: verify blame review contribution hook" | tee "$RUNNER_TEMP/blame-policy-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Verify source remains unchanged
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload exact-source proof
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: blame-policy-review-${{ matrix.mode }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/blame-policy-tests.json
+            ${{ runner.temp }}/blame-policy-tests.log
+            ${{ runner.temp }}/blame-original-tests.log
+            ${{ runner.temp }}/blame-policy-changed-gate.log
+            ${{ runner.temp }}/blame-policy-pre-commit.log
