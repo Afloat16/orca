@@ -584,6 +584,7 @@ jobs:
               if legacy:
                   write_user(unit_path, spec['content'])
                   ctl('daemon-reload')
+                  ctl('enable', spec['name'])
               else:
                   options = {'command': str(launcher), 'port': '45678', 'bind': '127.0.0.1', 'dryRun': False}
                   installed = user_call([node, build / 'install-service.mjs', json.dumps(options)],
@@ -591,9 +592,10 @@ jobs:
                   report = json.loads(installed.stdout)
                   assert report['installed'] is True and report['name'] == spec['name'], report
                   assert unit_path.read_text() == spec['content'], 'actual installer must use the current template'
-                  wants_directory = unit_dir / 'default.target.wants'
-                  if wants_directory.exists() and wants_directory not in created_directories:
-                      created_directories.append(wants_directory)
+              wants_directory = unit_dir / 'default.target.wants'
+              if wants_directory.exists() and wants_directory not in created_directories:
+                  created_directories.append(wants_directory)
+              assert ctl('is-enabled', spec['name']).stdout.strip() == 'enabled'
               old = state(spec['name'])
               if legacy:
                   assert '77' in old['RestartPreventExitStatus'].split(), old
@@ -797,7 +799,8 @@ jobs:
                           path.unlink()
                   ctl('daemon-reload', want=None)
                   for directory in reversed(created_directories):
-                      directory.rmdir()
+                      if directory.exists():
+                          directory.rmdir()
           
           SYSTEMD_VALIDATION_6
       - name: Build actual CLI installer and profile entries
