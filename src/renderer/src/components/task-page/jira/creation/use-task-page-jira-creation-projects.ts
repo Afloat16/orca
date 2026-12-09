@@ -17,6 +17,7 @@ export function useTaskPageJiraCreationProjects(model: TaskPageJiraCreationState
   const {
     availableJiraIssueTypes,
     availableJiraProjects,
+    jiraSites,
     jiraCreateFields,
     newJiraIssueBody,
     newJiraIssueCustomFieldValues,
@@ -61,6 +62,9 @@ export function useTaskPageJiraCreationProjects(model: TaskPageJiraCreationState
   const newJiraIssueTargetProjectSelectionKey = newJiraIssueTargetProject
     ? getJiraProjectSelectionKey(newJiraIssueTargetProject)
     : ''
+  const newJiraIssueDescriptionField =
+    jiraSites.find((site) => site.id === newJiraIssueTargetProject?.siteId)?.descriptionField ??
+    'description'
   const { newJiraIssueAssignee, setNewJiraIssueAssignee } = useJiraCreateAssignee(
     model.providerRuntimeContextKey,
     newJiraIssueTargetProjectSelectionKey
@@ -73,8 +77,11 @@ export function useTaskPageJiraCreationProjects(model: TaskPageJiraCreationState
     [availableJiraIssueTypes, newJiraIssueTypeId]
   )
   const visibleJiraCreateFields = useMemo(
-    () => jiraCreateFields.filter(isVisibleJiraCreateField),
-    [jiraCreateFields]
+    () =>
+      jiraCreateFields.filter((field) =>
+        isVisibleJiraCreateField(field, newJiraIssueDescriptionField)
+      ),
+    [jiraCreateFields, newJiraIssueDescriptionField]
   )
   const hasMissingJiraCreateField = useMemo(
     () =>
@@ -167,6 +174,7 @@ export function useTaskPageJiraCreationProjects(model: TaskPageJiraCreationState
     filteredNewJiraIssueProjects: typeof filteredNewJiraIssueProjects
     newJiraIssueTargetProject: typeof newJiraIssueTargetProject
     newJiraIssueTargetProjectSelectionKey: typeof newJiraIssueTargetProjectSelectionKey
+    newJiraIssueDescriptionField: typeof newJiraIssueDescriptionField
     newJiraIssueTargetType: typeof newJiraIssueTargetType
     visibleJiraCreateFields: typeof visibleJiraCreateFields
     hasMissingJiraCreateField: typeof hasMissingJiraCreateField
@@ -179,6 +187,7 @@ export function useTaskPageJiraCreationProjects(model: TaskPageJiraCreationState
   nextModel.filteredNewJiraIssueProjects = filteredNewJiraIssueProjects
   nextModel.newJiraIssueTargetProject = newJiraIssueTargetProject
   nextModel.newJiraIssueTargetProjectSelectionKey = newJiraIssueTargetProjectSelectionKey
+  nextModel.newJiraIssueDescriptionField = newJiraIssueDescriptionField
   nextModel.newJiraIssueTargetType = newJiraIssueTargetType
   nextModel.visibleJiraCreateFields = visibleJiraCreateFields
   nextModel.hasMissingJiraCreateField = hasMissingJiraCreateField
