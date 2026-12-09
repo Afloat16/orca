@@ -1,0 +1,87 @@
+name: Verify moved-submodule type-change compatibility
+on:
+  push:
+    branches: [validate/submodule-type-change-20261209]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    name: ${{ matrix.mode }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - mode: initial
+            source: 7e8dd616b0fec8c808cf4bf5134dfbd27daf80bb
+            tree: 0f776aa34519c30baba8b75b39c5d37a806fb9c7
+          - mode: current
+            source: 2571d0a987c3d8a2bed9b693723e5a8e9ac86d54
+            tree: 9279d015b1cc38ef189874fc9240eeec1ae0b5b9
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: ${{ matrix.source }}
+      SOURCE_TREE: ${{ matrix.tree }}
+      BASE_SHA: 7118f0dff65cfd268c51f72a890705f16c23afd3
+      PREVIOUS_SHA: 7e8dd616b0fec8c808cf4bf5134dfbd27daf80bb
+      SUBMODULE_READ_MODE: ${{ matrix.mode }}
+      EXPECTED_FILES: '["src/main/git/source-control/diffs/file-diff.ts","src/main/git/source-control/submodules/submodule-diff.ts","src/main/git/source-control/submodules/submodule-working-diff.test.ts","src/renderer/src/components/editor/diff/sections/SubmoduleWorkingDiff.fixture.tsx"]'
+    steps:
+      - name: Checkout exact production source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.source }}
+          fetch-depth: 8
+          persist-credentials: false
+      - name: Verify immutable production source and full PR scope
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git diff --exit-code
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          const paths = base => execFileSync('git', ['diff', '--name-only', base, 'HEAD'], { encoding: 'utf8' }).trim().split('\n').filter(Boolean).sort()
+          assert.deepEqual(paths(process.env.BASE_SHA), JSON.parse(process.env.EXPECTED_FILES).sort())
+          if (process.env.SUBMODULE_READ_MODE === 'current') {
+            assert.equal(execFileSync('git', ['rev-parse', 'HEAD^'], { encoding: 'utf8' }).trim(), process.env.PREVIOUS_SHA)
+            assert.deepEqual(paths(process.env.PREVIOUS_SHA), ['src/main/git/source-control/submodules/submodule-diff.ts', 'src/main/git/source-control/submodules/submodule-working-diff.test.ts'])
+          }
+          JS
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Load isolated real-Git file-state proof
+        run: |
+          git fetch --depth=1 origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:.github/validation/submodule-type-change-proof.test.ts" > src/main/git/source-control/submodules/submodule-type-change.validation.test.ts
+      - name: Exercise public getDiff against actual Git and file states
+        run: |
+          timeout 240 pnpm test src/main/git/source-control/submodules/submodule-type-change.validation.test.ts --maxWorkers=2 | tee "$RUNNER_TEMP/submodule-read-proof.log"
+      - name: Verify unchanged production source after the proof
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload review proof
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: submodule-type-change-${{ matrix.mode }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/submodule-read-proof.log
