@@ -1,0 +1,148 @@
+name: Verify review composer persistence and announcements
+on:
+  push:
+    branches: [validate/composer-review-61595-20261209]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    name: ${{ matrix.mode }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - mode: before
+            source: 9c4ee037fb423d4e3ec436d054a5870c30aa5852
+            tree: 0e8a25b863e51ad32a33c65c01ec157369e9f9d6
+          - mode: after
+            source: a87a6a319474837c8535a7e2f23d6a3a19a85f4e
+            tree: 3f35fae4b8f27a5f325af9fbb3716aa15f025cd8
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: ${{ matrix.source }}
+      SOURCE_TREE: ${{ matrix.tree }}
+      BASE_SHA: 7118f0dff65cfd268c51f72a890705f16c23afd3
+      PREVIOUS_SHA: 9c4ee037fb423d4e3ec436d054a5870c30aa5852
+      VITE_COMPOSER_REVIEW_MODE: ${{ matrix.mode }}
+      EXPECTED_BEFORE: '["src/renderer/src/components/right-sidebar/hosted-review/creation/CreateHostedReviewComposer.fixture.tsx","src/renderer/src/components/right-sidebar/hosted-review/creation/CreateHostedReviewComposer.tsx","src/renderer/src/components/right-sidebar/hosted-review/creation/CreateHostedReviewComposerHeading.tsx","src/renderer/src/components/right-sidebar/source-control/panel/commit-surface.tsx","src/renderer/src/i18n/locales/en.json","src/renderer/src/store/slices/ui/ui-slice-contract-preferences.ts","src/renderer/src/store/slices/ui/ui-slice-hydration-actions.ts","src/renderer/src/store/slices/ui/ui-slice-preference-actions.ts","src/renderer/src/web/preload-api/preferences/web-ui-state.ts","src/shared/orca-profiles/constants.ts","src/shared/orca-profiles/persisted-ui-state-types.ts","src/shared/remote-runtime/pairing/pairing-local-ui-fields.ts","src/shared/rpc-contract/client-ui/client-ui-params.ts","src/shared/wsl-move/wsl-move-ui-dispositions.ts"]'
+      EXPECTED_AFTER: '["src/renderer/src/app-shell/storage/use-persisted-ui-writer.ts","src/renderer/src/components/right-sidebar/hosted-review/creation/CreateHostedReviewComposer.fixture.tsx","src/renderer/src/components/right-sidebar/hosted-review/creation/CreateHostedReviewComposer.tsx","src/renderer/src/components/right-sidebar/hosted-review/creation/CreateHostedReviewComposerHeading.tsx","src/renderer/src/components/right-sidebar/source-control/panel/commit-surface.tsx","src/renderer/src/i18n/locales/en.json","src/renderer/src/store/slices/ui/persisted-ui-write-baseline.ts","src/renderer/src/store/slices/ui/ui-slice-contract-preferences.ts","src/renderer/src/store/slices/ui/ui-slice-hydration-actions.ts","src/renderer/src/store/slices/ui/ui-slice-preference-actions.ts","src/renderer/src/web/preload-api/preferences/web-ui-state.ts","src/shared/orca-profiles/constants.ts","src/shared/orca-profiles/persisted-ui-state-types.ts","src/shared/remote-runtime/pairing/pairing-local-ui-fields.ts","src/shared/rpc-contract/client-ui/client-ui-params.ts","src/shared/wsl-move/wsl-move-ui-dispositions.ts"]'
+      EXPECTED_DELTA: '["src/renderer/src/app-shell/storage/use-persisted-ui-writer.ts","src/renderer/src/components/right-sidebar/hosted-review/creation/CreateHostedReviewComposerHeading.tsx","src/renderer/src/store/slices/ui/persisted-ui-write-baseline.ts","src/renderer/src/store/slices/ui/ui-slice-preference-actions.ts"]'
+    steps:
+      - name: Checkout exact contribution source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.source }}
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Verify immutable source identity and contribution scope
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git diff --exit-code
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          const paths = base => execFileSync('git', ['diff', '--name-only', base, 'HEAD'], { encoding: 'utf8' }).trim().split('\n').filter(Boolean).sort()
+          assert.deepEqual(paths(process.env.BASE_SHA), JSON.parse(process.env.VITE_COMPOSER_REVIEW_MODE === 'after' ? process.env.EXPECTED_AFTER : process.env.EXPECTED_BEFORE).sort())
+          if (process.env.VITE_COMPOSER_REVIEW_MODE === 'after') {
+            assert.equal(execFileSync('git', ['rev-parse', 'HEAD^'], { encoding: 'utf8' }).trim(), process.env.PREVIOUS_SHA)
+            assert.deepEqual(paths(process.env.PREVIOUS_SHA), JSON.parse(process.env.EXPECTED_DELTA).sort())
+          }
+          JS
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Load isolated real-renderer proof fixture
+        run: |
+          git fetch --depth=1 origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:.github/validation/ComposerReview.fixture.tsx" > src/renderer/src/components/right-sidebar/hosted-review/creation/ComposerReview.fixture.tsx
+      - name: Prepare supported headless fixture browser
+        run: |
+          if browser_path="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"; then
+            echo "ORCA_FIXTURES_BROWSER=$browser_path" >> "$GITHUB_ENV"
+            "$browser_path" --version
+          else
+            pnpm exec playwright install chromium-headless-shell
+          fi
+      - name: Exercise actual composer and persistence writer in both themes
+        run: |
+          timeout 360 pnpm fixtures:shot right-sidebar/hosted-review/creation/ComposerReview --theme both --out "$RUNNER_TEMP/composer-review-visual" --json | tee "$RUNNER_TEMP/composer-review-fixtures.json"
+          python3 - <<'PY'
+          import base64, os, pathlib
+          files = sorted(pathlib.Path(os.environ["RUNNER_TEMP"], "composer-review-visual").glob("*.png"))
+          assert len(files) == 4, f"Expected four real-renderer captures, got {len(files)}"
+          print("Verified two real-renderer scenarios in both themes:", os.environ["VITE_COMPOSER_REVIEW_MODE"])
+          if os.environ["VITE_COMPOSER_REVIEW_MODE"] == "before":
+              print("Counterexamples: missing stable polite error region; delayed open snapshot visibly reopens the locally closed composer.")
+          else:
+              print("Controls: stable empty/error region, generation/create/search errors, draft retention, in-flight close, durable trailing write, idle peer update.")
+          chosen = [p for p in files if "light" in p.name]
+          for path in chosen:
+              encoded = base64.b64encode(path.read_bytes()).decode()
+              print("SCREENSHOT_BEGIN " + path.name)
+              for offset in range(0, len(encoded), 2048):
+                  print(encoded[offset:offset+2048])
+              print("SCREENSHOT_END " + path.name)
+          PY
+      - name: Stop fixture server and remove validation-only source
+        if: always()
+        run: |
+          pnpm fixtures:shot --stop || true
+          rm -f src/renderer/src/components/right-sidebar/hosted-review/creation/ComposerReview.fixture.tsx
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Install frozen mobile dependencies
+        if: matrix.mode == 'after'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Run original changed-code gate over the full contribution
+        if: matrix.mode == 'after'
+        run: |
+          timeout 1200 pnpm check:changed --base="$BASE_SHA" --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/composer-review-changed-gate.log"
+      - name: Execute unmodified real contribution pre-commit hook
+        if: matrix.mode == 'after'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name Afloat
+          git config user.email ShuffleMonkey@163.com
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: verify composer review contribution hook" | tee "$RUNNER_TEMP/composer-review-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Verify source remains unchanged
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload exact-source proof
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: composer-review-${{ matrix.mode }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/composer-review-visual/
+            ${{ runner.temp }}/composer-review-fixtures.json
+            ${{ runner.temp }}/composer-review-changed-gate.log
+            ${{ runner.temp }}/composer-review-pre-commit.log
