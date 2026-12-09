@@ -95,6 +95,17 @@ function writeRefusal(
   }
 }
 
+export function writeServeConfigurationRefusal(
+  args: { json?: boolean; recipeJson?: boolean },
+  reason: string,
+  userDataPath: string
+): void {
+  writeRefusal(
+    args,
+    refusalEnvelope('runtime_serve_configuration', `[serve] ${reason}`, { userDataPath })
+  )
+}
+
 /** Separate launchd sessions, SSH environments, and app sandboxes. */
 export function serveEnvironmentFingerprint(env: NodeJS.ProcessEnv = process.env): string {
   let manager = 'unknown'

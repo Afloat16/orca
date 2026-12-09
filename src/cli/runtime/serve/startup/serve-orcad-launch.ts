@@ -40,22 +40,23 @@ export async function resolveLocalServeRuntime(
   },
   run: typeof runProcess = runProcess
 ): Promise<ServeRuntimeSelection> {
-  // orcad has no updater; keep Electron for packaged macOS update handoffs unless orcad is asked for,
-  // e.g. over SSH with no desktop login, where Electron cannot start.
-  if (options.usesMacUpdateHandoff && (options.env ?? process.env)[SERVE_RUNTIME_ENV] !== 'orcad') {
-    return {
-      kind: 'electron',
-      reason:
-        'packaged macOS serve stays on Electron so paired clients can still update it (orcad has no app updater)'
-    }
-  }
   const entry = join(options.appRoot, 'out', 'main', `${ORCAD_LOCAL_SERVE_SELECTION_ENTRY}.js`)
   const selectionEnv: NodeJS.ProcessEnv = { ...process.env }
   deleteEnvKeys(selectionEnv, ['BUN_OPTIONS'])
   try {
     const result = await run({
       program: options.executable,
-      args: [entry, FLAGS.userData, options.userDataPath, FLAGS.appRoot, options.appRoot],
+      args: [
+        entry,
+        FLAGS.userData,
+        options.userDataPath,
+        FLAGS.appRoot,
+        options.appRoot,
+        ...(options.usesMacUpdateHandoff &&
+        (options.env ?? process.env)[SERVE_RUNTIME_ENV] !== 'orcad'
+          ? [FLAGS.macUpdateHandoff]
+          : [])
+      ],
       // Run from the executable's real OS directory (entry may live inside app.asar) so BUN_BE_BUN cannot autoload untrusted repo bunfig.toml/.env.
       cwd: dirname(options.executable),
       env: { ...selectionEnv, ELECTRON_RUN_AS_NODE: '1', BUN_BE_BUN: '1' },

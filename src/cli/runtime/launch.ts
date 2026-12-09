@@ -44,10 +44,14 @@ import { waitForRecipeJson } from './serve/startup/serve-recipe-json'
 import {
   preflightElectronServe,
   recordElectronServeStartupAbort,
-  refuseIfProfileServed
+  refuseIfProfileServed,
+  writeServeConfigurationRefusal
 } from './serve/startup/serve-electron-preflight'
 import { MacServeStartupAbortError } from './serve/startup/serve-signal-exit-diagnostic'
-import { superviseServeService } from './serve/supervision/serve-supervised-service'
+import {
+  ServeConfigurationBlockedError,
+  superviseServeService
+} from './serve/supervision/serve-supervised-service'
 import { reexecThisServeUnderInitReaper } from './serve/startup/serve-pid1-init-reaper'
 import {
   resolveAppImageBuildWatch,
@@ -173,7 +177,12 @@ export function serveOrcaApp(args: ServeOrcaAppArgs = {}): Promise<number> {
       })
     })
   }
-  return serveOnce(executable, args, userDataPath)
+  return serveOnce(executable, args, userDataPath).catch((error: unknown) => {
+    if (error instanceof ServeConfigurationBlockedError) {
+      return error.exitCode
+    }
+    throw error
+  })
 }
 
 function serveOnce(
@@ -215,12 +224,14 @@ async function serveWithSelectedRuntime(
       servedAppImageForBrowser(executable)
     )
   }
-  if (selection.reason) {
-    const prefix = selection.kind === 'blocked' ? '' : 'using Electron serve: '
-    process.stderr.write(`[serve] ${prefix}${selection.reason}\n`)
+  if (selection.kind === 'blocked') {
+    writeServeConfigurationRefusal(args, selection.reason, userDataPath)
+    throw new ServeConfigurationBlockedError(selection.reason)
   }
-  // EX_CONFIG: changing runtimes cannot repair the profile's storage configuration.
-  return selection.kind === 'blocked' ? 78 : serveWithElectron(executable, args, userDataPath)
+  if (selection.reason) {
+    process.stderr.write(`[serve] using Electron serve: ${selection.reason}\n`)
+  }
+  return serveWithElectron(executable, args, userDataPath)
 }
 
 /** The file, not the FUSE mount: it outlives this process and keeps its path across updates. */
