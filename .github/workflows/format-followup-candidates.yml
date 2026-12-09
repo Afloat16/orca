@@ -1,0 +1,45 @@
+name: Format follow-up candidates
+
+on:
+  push:
+    branches: [validate/orca-format-followups-20261209]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  format:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include: [{"slug":"precheck","source":"c4885027969332f7233652990587c31c4166b654","files":["src/main/automations/dispatch/precheck-runner.test.ts","src/main/automations/dispatch/precheck-stdin-eof.test.ts"]},{"slug":"profile-refusal","source":"9a971554b074eb26f58b579e00a915bbb3d5c9ba","files":["src/cli/runtime/launch.ts","src/cli/runtime/serve/supervision/serve-supervised-service.ts","src/cli/runtime/serve/startup/serve-electron-preflight.ts","src/cli/runtime/serve/startup/serve-orcad-launch.ts","src/shared/remote-runtime/serve-supervisor/orcad-local-serve-selection.ts","src/main/orcad/orcad-local-serve-selection-entry.ts","src/main/orcad/serve-startup/orcad-local-serve-selection.ts","src/cli/specs/serve.ts","src/main/persistence/profile-state/database/profile-state-database-errors.ts"]}]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      EXPECTED_FILES: ${{ toJson(matrix.files) }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.source }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: none
+          node-version: '24'
+          cache-pnpm-store: 'false'
+      - name: Show exact repository formatter output
+        run: |
+          node --input-type=module <<'JS'
+          import { execFileSync } from 'node:child_process'
+          const paths = JSON.parse(process.env.EXPECTED_FILES)
+          execFileSync('pnpm', ['exec', 'oxfmt', '--write', ...paths], { stdio: 'inherit' })
+          execFileSync('git', ['diff', '--stat'], { stdio: 'inherit' })
+          execFileSync('git', ['diff', '--', ...paths], { stdio: 'inherit' })
+          JS
