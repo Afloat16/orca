@@ -34,7 +34,11 @@ import {
   SERVE_RUNTIME_ENV
 } from '../../shared/remote-runtime/serve-supervisor/orcad-local-serve-selection'
 import { findBundledWebClientRoot } from '../../shared/web-client/bundled-web-client-root'
-import { resolveLocalServeRuntime, serveWithOrcad } from './serve/startup/serve-orcad-launch'
+import {
+  resolveLocalServeRuntime,
+  servedAppImageForBrowser,
+  serveWithOrcad
+} from './serve/startup/serve-orcad-launch'
 import { findAppSpeechRecognizerDir } from './app-launch/serve-speech-recognizer'
 import {
   serveOptionArgs,
@@ -45,25 +49,18 @@ import {
   preflightElectronServe,
   recordElectronServeStartupAbort,
   refuseIfProfileServed,
-  writeServeConfigurationRefusal
+  refuseServeConfiguration
 } from './serve/startup/serve-electron-preflight'
 import { MacServeStartupAbortError } from './serve/startup/serve-signal-exit-diagnostic'
-import {
-  ServeConfigurationBlockedError,
-  superviseServeService
-} from './serve/supervision/serve-supervised-service'
+import { superviseServeService } from './serve/supervision/serve-supervised-service'
 import { reexecThisServeUnderInitReaper } from './serve/startup/serve-pid1-init-reaper'
-import {
-  resolveAppImageBuildWatch,
-  supervisedAppImageUpdate
-} from './serve/updates/serve-appimage-update'
+import { supervisedAppImageUpdate } from './serve/updates/serve-appimage-update'
 import { relocateThisServeSupervisor } from './serve/supervision/serve-supervisor-relocation'
 import {
   noteServeSupervisorStart,
   restartThisServeSupervisorIfReplaced
 } from './serve/updates/serve-replaced-app-restart'
 import { isSupervisedSpawnHeld } from './serve/supervision/serve-supervised-stop'
-import { appImageEphemeralRootOf } from '../../shared/desktop-distribution/appimage/appimage-ephemeral-root'
 import { openServeBundlePark } from '../../shared/remote-runtime/serve-supervisor/serve-bundle-park'
 import {
   redactingSpawn,
@@ -177,12 +174,7 @@ export function serveOrcaApp(args: ServeOrcaAppArgs = {}): Promise<number> {
       })
     })
   }
-  return serveOnce(executable, args, userDataPath).catch((error: unknown) => {
-    if (error instanceof ServeConfigurationBlockedError) {
-      return error.exitCode
-    }
-    throw error
-  })
+  return serveOnce(executable, args, userDataPath)
 }
 
 function serveOnce(
@@ -225,22 +217,12 @@ async function serveWithSelectedRuntime(
     )
   }
   if (selection.kind === 'blocked') {
-    writeServeConfigurationRefusal(args, selection.reason, userDataPath)
-    throw new ServeConfigurationBlockedError(selection.reason)
+    return refuseServeConfiguration(args, selection.reason, userDataPath)
   }
   if (selection.reason) {
     process.stderr.write(`[serve] using Electron serve: ${selection.reason}\n`)
   }
   return serveWithElectron(executable, args, userDataPath)
-}
-
-/** The file, not the FUSE mount: it outlives this process and keeps its path across updates. */
-function servedAppImageForBrowser(executable: string): string | undefined {
-  // Extract-and-run means no FUSE here, so the file itself could not start.
-  if (appImageEphemeralRootOf(executable)?.kind === 'extract') {
-    return undefined
-  }
-  return resolveAppImageBuildWatch(executable)?.appImagePath
 }
 
 function serveWithElectron(

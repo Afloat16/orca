@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: [{"case":"before","source":"af93ddaf07dff57542bc5f6c799ecdd5b58a9ce0","tree":"e859b70736d1030b44a0ee408b3f061e90e14980"},{"case":"fixed","source":"9a971554b074eb26f58b579e00a915bbb3d5c9ba","tree":"8df1410de4cda488a1efe0373302d7e2d460d4da"}]
+        include: [{"case":"before","source":"af93ddaf07dff57542bc5f6c799ecdd5b58a9ce0","tree":"e859b70736d1030b44a0ee408b3f061e90e14980"},{"case":"fixed","source":"5df5b019ba1bfcfa586a4700a954b151bc32dbf0","tree":"36125de0c8fa22dabbbdd2c3a75f035aedf760ec"}]
     env:
       ORCA_BACKGROUND_LAUNCH: '1'
       SOURCE_SHA: ${{ matrix.source }}
@@ -128,6 +128,9 @@ jobs:
           SHMMAP_VALIDATION_0
           cat > "$RUNNER_TEMP/sqlite-shmmap-validation/sqlite-shmmap-entry.ts" <<'SHMMAP_VALIDATION_1'
           import { strict as assert } from 'node:assert'
+          import { runProcess } from '@orca/process-host'
+          import { superviseServeService } from '../../orca-daemon/src/cli/runtime/serve/supervision/serve-supervised-service'
+          import { readServeSupervisorBrake } from '../../orca-daemon/src/cli/runtime/serve/supervision/serve-supervisor-brake'
           import { join } from 'node:path'
           import { existsSync, mkdirSync } from 'node:fs'
           import { resolveLocalServeRuntime } from '../../orca-daemon/src/cli/runtime/serve/startup/serve-orcad-launch'
@@ -234,6 +237,30 @@ jobs:
                 assert.deepEqual(diagnostic(decoded), diagnostic(caught))
               }
             }
+          } else if (action === 'child-78') {
+            const exitCode = await superviseServeService({
+              userDataPath: root,
+              executable: process.execPath,
+              force: false,
+              runOnce: async () => {
+                const child = await runProcess({
+                  program: process.execPath,
+                  args: ['-e', 'process.exit(78)'],
+                  timeoutMs: 10_000
+                })
+                assert.equal(child.code, 78)
+                return child.code
+              },
+              setTimer: (callback) => {
+                const timer = setImmediate(callback)
+                return () => clearImmediate(timer)
+              }
+            })
+            const brake = readServeSupervisorBrake(root)
+            assert.equal(exitCode, 0)
+            assert.equal(brake?.failures.length, 6)
+            assert.match(brake?.gaveUp?.reason ?? '', /exited with code 78/)
+            console.log(JSON.stringify({ action, childExit78StillUsesCrashBrake: true, brake }))
           } else if (action === 'mac-select') {
             const appRoot = process.env.ORCA_VALIDATION_APP_ROOT
             assert(appRoot)
@@ -519,6 +546,8 @@ jobs:
               assert '5386' in worker.stdout and 'Unable to initialize' in worker.stdout
               run('bootstrap', worker_profile, 'healthy')
               print(json.dumps({'writerFailurePreservedSavedState': True}), flush=True)
+          
+              run('child-78', root / 'ordinary-child-exit')
           
               corrupt = root / 'actually-corrupt-profile'
               run('seed', corrupt)

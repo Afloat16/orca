@@ -11,6 +11,8 @@ import {
   type ServeRuntimeSelection
 } from '../../../../shared/remote-runtime/serve-supervisor/orcad-local-serve-selection'
 import { waitForRecipeJson } from './serve-recipe-json'
+import { appImageEphemeralRootOf } from '../../../../shared/desktop-distribution/appimage/appimage-ephemeral-root'
+import { resolveAppImageBuildWatch } from '../updates/serve-appimage-update'
 import { superviseForegroundServe } from '../updates/serve-update-supervisor'
 import { isSupervisedSpawnHeld } from '../supervision/serve-supervised-stop'
 import { redactingSpawn, shouldRedactSupervisedStdout } from './serve-pairing-redaction'
@@ -76,6 +78,15 @@ export async function resolveLocalServeRuntime(
       reason: `the app could not check orcad: ${error instanceof Error ? error.message : String(error)}`
     }
   }
+}
+
+/** The file, not the FUSE mount: it outlives this process and keeps its path across updates. */
+export function servedAppImageForBrowser(executable: string): string | undefined {
+  // Extract-and-run means no FUSE here, so the file itself could not start.
+  if (appImageEphemeralRootOf(executable)?.kind === 'extract') {
+    return undefined
+  }
+  return resolveAppImageBuildWatch(executable)?.appImagePath
 }
 
 /** What a supervisor that owns its child over IPC adds to the launch; absent, the launch is unchanged. */
