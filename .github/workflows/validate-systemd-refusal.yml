@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: [{"case":"fixed","source":"55cb3bbf742a54265dba64eeec70990e0b0a9b04","tree":"e985418af50b5a168232fe1f9694419de2b343f7"}]
+        include: [{"case":"before","source":"5df5b019ba1bfcfa586a4700a954b151bc32dbf0","tree":"36125de0c8fa22dabbbdd2c3a75f035aedf760ec"},{"case":"fixed","source":"55cb3bbf742a54265dba64eeec70990e0b0a9b04","tree":"e985418af50b5a168232fe1f9694419de2b343f7"}]
     env:
       ORCA_BACKGROUND_LAUNCH: '1'
       SOURCE_SHA: ${{ matrix.source }}
@@ -420,6 +420,7 @@ jobs:
           import hashlib
           import json
           import os
+          import pwd
           from pathlib import Path
           import shlex
           import shutil
@@ -433,15 +434,21 @@ jobs:
           parser.add_argument('--expect', choices=('before', 'fixed'), required=True)
           parser.add_argument('--node', type=Path, required=True)
           parser.add_argument('--access-group', required=True)
+          parser.add_argument('--service-user', required=True)
           args = parser.parse_args()
           build = args.build.resolve()
           node = args.node.resolve()
           fault = args.fault_library.resolve()
           dependencies = args.dependencies.resolve()
-          username = 'orcav' + str(os.getpid())
-          home = Path('/home') / username
+          username = args.service_user
+          account = pwd.getpwnam(username)
+          assert account.pw_uid != 0, 'production service must run without root privileges'
+          home = Path(account.pw_dir)
           created = False
           services = []
+          owned_paths = []
+          created_directories = []
+          initial_unit_mode = None
           receipts = []
           base_env = {}
           unit_dir = home / '.config/systemd/user'
@@ -476,7 +483,7 @@ jobs:
               path.parent.mkdir(parents=True, exist_ok=True)
               path.write_text(text)
               os.chmod(path, mode)
-              call(['sudo', 'chown', username + ':' + username, str(path)])
+              call(['sudo', 'chown', username + ':' + args.access_group, str(path)])
           
           
           def state(name):
@@ -525,28 +532,32 @@ jobs:
           
           def install_case(label, *, legacy=True, default=False, shim=True):
               profile = home / '.config/orca' if default else home / ('profile-' + label)
+              assert not profile.exists(), 'fixture profile must not contain existing data'
+              owned_paths.append(profile)
               digest = seed(profile)
               launcher = home / ('launch-' + label)
               launch_log = home / ('launch-' + label + '.pids')
               launcher_text = ('#!/bin/sh\nprintf "%s\\n" "$$" >> ' + shlex.quote(str(launch_log)) +
                                '\nexec ' + shlex.quote(str(node)) + ' ' + shlex.quote(str(build / 'cli.mjs')) + ' "$@"\n')
-              write_user(launcher, launcher_text, 0o755)
               fixture_env = environment(profile)
               shim_dir = home / ('bin-' + label)
               reload_log = home / ('reload-' + label + '.log')
               command_log = home / ('systemctl-' + label + '.log')
               fail_marker = home / ('fail-reload-' + label)
               path = str(node.parent) + ':/usr/bin:/bin'
+              for created_path in (launcher, launch_log, shim_dir, reload_log, command_log, fail_marker):
+                  assert not created_path.exists(), str(created_path)
+                  owned_paths.append(created_path)
               if shim:
                   shim_dir.mkdir()
-                  call(['sudo', 'chown', username + ':' + username, str(shim_dir)])
+                  call(['sudo', 'chown', username + ':' + args.access_group, str(shim_dir)])
                   wrapper = ('#!/bin/sh\nprintf "command pid=%s args=%s\\n" "$$" "$*" >> ' + shlex.quote(str(command_log)) + '\nif [ "$1" = "--user" ] && [ "$2" = "daemon-reload" ]; then\n'
                              '  printf "reload\\n" >> ' + shlex.quote(str(reload_log)) + '\n'
                              '  if [ -f ' + shlex.quote(str(fail_marker)) + ' ]; then\n'
                              '    rm ' + shlex.quote(str(fail_marker)) + '\n'
                              '    echo "validation-only first daemon-reload refusal" >&2\n    exit 1\n  fi\nfi\n'
                              'output=' + shlex.quote(str(command_log)) + '.$$\\n'.replace('\\n', '\n') +
-                             '/usr/bin/systemctl "$@" > "$output" 2>&1\ncode=$?\ncat "$output" >> ' + shlex.quote(str(command_log)) + '\ncat "$output"\nrm "$output"\nexit "$code"\n')
+                             '/usr/bin/systemctl "$@" > "$output" 2>&1\ncode=$?\nprintf "exit=%s\\n" "$code" >> ' + shlex.quote(str(command_log)) + '\ncat "$output" >> ' + shlex.quote(str(command_log)) + '\ncat "$output"\nrm "$output"\nexit "$code"\n')
                   write_user(shim_dir / 'systemctl', wrapper, 0o755)
                   path = str(shim_dir) + ':' + path
               input_spec = {
@@ -562,6 +573,9 @@ jobs:
                   payload['fixtureLog'] = str(fixture_log)
               spec = json.loads(call([str(node), str(renderer), json.dumps(payload)]).stdout)
               unit_path = Path(spec['unitPath'])
+              for created_path in (unit_path, fixture_log):
+                  assert not created_path.exists(), str(created_path)
+                  owned_paths.append(created_path)
               launcher_text = ('#!/bin/sh\n' +
                                ''.join('export ' + key + '=' + shlex.quote(str(value)) + '\n' for key, value in fixture_env.items()) +
                                'printf "%s\\n" "$$" >> ' + shlex.quote(str(launch_log)) +
@@ -640,11 +654,9 @@ jobs:
           
           try:
               print(call(['/usr/bin/systemctl', '--version']).stdout, flush=True)
-              call(['sudo', 'useradd', '--create-home', '--shell', '/bin/bash', username])
-              created = True
-              uid = call(['id', '-u', username]).stdout.strip()
-              runner_group = args.access_group
-              call(['sudo', 'usermod', '-a', '-G', runner_group, username])
+              uid = str(account.pw_uid)
+              assert not (home / '.config/orca').exists(), 'no existing profile may be used'
+              assert not unit_dir.exists() or not list(unit_dir.iterdir()), 'fixture requires an empty per-user unit directory'
               base_env = {
                   'HOME': str(home), 'USER': username, 'LOGNAME': username,
                   'PATH': str(node.parent) + ':/usr/bin:/bin',
@@ -661,8 +673,15 @@ jobs:
               assert Path('/run/user/' + uid + '/bus').exists(), 'real user systemd manager must be available'
               ctl('show-environment')
               user_call([node, '--version'])
-              unit_dir.mkdir(parents=True, exist_ok=True)
-              call(['sudo', 'chown', '-R', username + ':' + username, str(home / '.config')])
+              assert not ctl('list-units', '--all', 'orca-serve*', '--no-legend').stdout.strip()
+              assert not ctl('list-unit-files', 'orca-serve*', '--no-legend').stdout.strip()
+              for directory in (home / '.config', home / '.config/systemd', unit_dir):
+                  if not directory.exists():
+                      directory.mkdir()
+                      call(['sudo', 'chown', username + ':' + args.access_group, str(directory)])
+                      created_directories.append(directory)
+              initial_unit_mode = unit_dir.stat().st_mode & 0o777
+              created = True
           
               legacy = install_case('existing-default-unit', default=True)
               before_text = legacy['unit'].read_text()
@@ -721,7 +740,7 @@ jobs:
                       record('unwritable-unit-explicitly-stops', starts=1, nRestarts=0,
                              observedExit=final['ExecMainStatus'], originalUnitPreserved=True)
                   finally:
-                      os.chmod(unit_dir, 0o755)
+                      os.chmod(unit_dir, initial_unit_mode)
           
                   reload_case = install_case('reload-retry-existing-custom-unit', shim=True)
                   write_user(reload_case['fail_marker'], 'fail exactly the next daemon-reload\n')
@@ -758,7 +777,7 @@ jobs:
               record('completed', mode=args.expect, receiptCount=len(receipts))
           finally:
               if created:
-                  os.chmod(unit_dir, 0o755) if unit_dir.exists() else None
+                  os.chmod(unit_dir, initial_unit_mode) if unit_dir.exists() else None
                   for trace in home.glob('systemctl-*.log'):
                       print(json.dumps({'commandTrace': trace.name, 'text': trace.read_text(errors='replace')}), flush=True)
                   for name in services:
@@ -770,9 +789,14 @@ jobs:
                           ctl('stop', name, want=None)
                       except Exception as error:
                           print(json.dumps({'cleanupUnit': name, 'error': str(error)}), flush=True)
-                  call(['sudo', 'loginctl', 'terminate-user', username], want=None)
-                  call(['sudo', 'loginctl', 'disable-linger', username], want=None)
-                  call(['sudo', 'userdel', '--remove', username], want=None)
+                  for path in reversed(owned_paths):
+                      if path.is_dir():
+                          shutil.rmtree(path)
+                      elif path.exists():
+                          path.unlink()
+                  ctl('daemon-reload', want=None)
+                  for directory in reversed(created_directories):
+                      directory.rmdir()
           
           SYSTEMD_VALIDATION_6
       - name: Build actual CLI installer and profile entries
@@ -783,7 +807,7 @@ jobs:
         env:
           SYSTEMD_EXPECT: ${{ matrix.case }}
         run: |
-          timeout 300 sudo python3 "$RUNNER_TEMP/systemd-refusal-validation/systemd-service-verify.py" --build "$RUNNER_TEMP/systemd-refusal-build" --fault-library "$RUNNER_TEMP/systemd-refusal-validation/fault.so" --expect "$SYSTEMD_EXPECT" --dependencies "$GITHUB_WORKSPACE/node_modules" --node "$(command -v node)" --access-group "$(id -gn)" | tee "$RUNNER_TEMP/systemd-production-proof.log"
+          timeout 300 sudo python3 "$RUNNER_TEMP/systemd-refusal-validation/systemd-service-verify.py" --build "$RUNNER_TEMP/systemd-refusal-build" --fault-library "$RUNNER_TEMP/systemd-refusal-validation/fault.so" --expect "$SYSTEMD_EXPECT" --dependencies "$GITHUB_WORKSPACE/node_modules" --node "$(command -v node)" --access-group "$(id -gn)" --service-user "$(id -un)" | tee "$RUNNER_TEMP/systemd-production-proof.log"
       - name: Run required changed-code gate
         if: matrix.case == 'fixed'
         run: |
