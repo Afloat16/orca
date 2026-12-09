@@ -200,7 +200,7 @@ function ompFileMentionPaths(files: unknown): string[] {
   return paths
 }
 
-function ompCustomMessageBlocks(record: Record<string, unknown>): NativeChatBlock[] {
+export function ompCustomMessageBlocks(record: Record<string, unknown>): NativeChatBlock[] {
   if (record.customType !== 'advisor') {
     return ompContentBlocks(record.content)
   }

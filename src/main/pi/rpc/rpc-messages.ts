@@ -14,6 +14,7 @@ import type { ProviderTimelineEvent } from '../../native-chat/agent-session-time
 import { replacementPatch } from '../../native-chat/agent-session-timeline/provider-timeline-replacement-patch'
 import { piRpcMessageEventSchema, piRpcToolEventSchema } from './rpc-protocol'
 import type { PiRpcContextUsage } from './rpc-context-usage'
+import { PiRpcCustomMessages } from './rpc-custom-messages'
 
 const resultSchema = lazyZodSchema(() =>
   z.object({
@@ -84,6 +85,7 @@ const PI_TEXT_CHANNELS: Partial<Record<string, 'assistant' | 'reasoning'>> = {
 
 /** Pi stamps assistant messages with `timestamp`; generation:ordinal is the fallback when absent. */
 export class PiRpcMessages {
+  private readonly custom: PiRpcCustomMessages
   private ordinal = 0
   private active?: number
   private activeTimestamp?: number
@@ -99,9 +101,12 @@ export class PiRpcMessages {
   constructor(
     private readonly generation: string,
     private readonly context: PiRpcContextUsage
-  ) {}
+  ) {
+    this.custom = new PiRpcCustomMessages(generation)
+  }
 
   reset(): void {
+    this.custom.reset()
     this.active = undefined
     this.activeTimestamp = undefined
     this.activeTimestampCount = 0
@@ -120,7 +125,7 @@ export class PiRpcMessages {
     const event = parsed.data
     const message = event.message ?? event.assistantMessageEvent?.partial
     if (message && message.role !== 'assistant') {
-      return []
+      return message.role === 'custom' ? this.custom.message(event) : []
     }
     const timestamp =
       typeof message?.timestamp === 'number' && Number.isFinite(message.timestamp)
