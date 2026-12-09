@@ -1,0 +1,125 @@
+name: Verify Jira mapped issue search
+on:
+  push:
+    branches: [validate/jira-mapped-search-20261209]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    name: ${{ matrix.mode }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - mode: before
+            source: 67d2c2f212a2b960b263a63c8d01720316f7f8f5
+            tree: d34b8d810e47cc7bd415d758d38494828e18b053
+          - mode: after
+            source: 72c55bf7ce2aaa0e58a2cb41a7f5004d559b029a
+            tree: c9ec5e562144908c3b49ff0e1f35f7b1495c84b7
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: ${{ matrix.source }}
+      SOURCE_TREE: ${{ matrix.tree }}
+      BASE_SHA: 8af07af0336cd23d53afd551b009bdd5d385ae7b
+      JIRA_SEARCH_MODE: ${{ matrix.mode }}
+      EXPECTED_BEFORE: '["skill-guides/orca-jira.md","src/cli/discovery/command-scoped-flag-help.ts","src/cli/jira/jira-handler-group.ts","src/cli/jira/jira-write.ts","src/cli/jira/jira.ts","src/cli/skills/bundled-skill-guides.ts","src/cli/specs/jira.ts","src/main/jira/client.ts","src/main/jira/jira-description-field.ts","src/main/jira/jira-issue-create-metadata.ts","src/main/jira/jira-issue-mapping.ts","src/main/jira/jira-issue-media.ts","src/main/jira/jira-issue-mutations.ts","src/main/jira/jira-issue-read.ts","src/main/jira/site-credential-store.ts","src/main/runtime/construction/lazy-edge-command-bindings.ts","src/main/runtime/integrations/jira/runtime-jira-commands.ts","src/main/runtime/rpc/callers/teammate-method-classes.json","src/main/runtime/rpc/methods/integrations/jira/jira-connection-methods.ts","src/main/runtime/rpc/methods/integrations/jira/jira.ts","src/renderer/src/components/task-page/jira/creation/IssueDialog.tsx","src/renderer/src/components/task-page/jira/creation/task-page-jira-create-fields.ts","src/renderer/src/components/task-page/jira/creation/use-task-page-jira-creation-metadata.ts","src/renderer/src/components/task-page/jira/creation/use-task-page-jira-creation-projects.ts","src/renderer/src/runtime/jira/runtime-jira-connection-status.ts","src/shared/jira/jira-description-field.ts","src/shared/jira/jira-types.ts","src/shared/rpc-contract/jira/jira-params.ts","src/shared/rpc-contract/rpc-params-catalog.generated.ts"]'
+      EXPECTED_AFTER: '["skill-guides/orca-jira.md","src/cli/discovery/command-scoped-flag-help.ts","src/cli/jira/jira-handler-group.ts","src/cli/jira/jira-write.ts","src/cli/jira/jira.ts","src/cli/skills/bundled-skill-guides.ts","src/cli/specs/jira.ts","src/main/jira/client.ts","src/main/jira/jira-description-field.ts","src/main/jira/jira-issue-create-metadata.ts","src/main/jira/jira-issue-mapping.ts","src/main/jira/jira-issue-media.ts","src/main/jira/jira-issue-mutations.ts","src/main/jira/jira-issue-read.ts","src/main/jira/jira-issue-search.ts","src/main/jira/site-credential-store.ts","src/main/runtime/construction/lazy-edge-command-bindings.ts","src/main/runtime/integrations/jira/runtime-jira-commands.ts","src/main/runtime/rpc/callers/teammate-method-classes.json","src/main/runtime/rpc/methods/integrations/jira/jira-connection-methods.ts","src/main/runtime/rpc/methods/integrations/jira/jira.ts","src/renderer/src/components/task-page/jira/creation/IssueDialog.tsx","src/renderer/src/components/task-page/jira/creation/task-page-jira-create-fields.ts","src/renderer/src/components/task-page/jira/creation/use-task-page-jira-creation-metadata.ts","src/renderer/src/components/task-page/jira/creation/use-task-page-jira-creation-projects.ts","src/renderer/src/runtime/jira/runtime-jira-connection-status.ts","src/shared/jira/jira-description-field.ts","src/shared/jira/jira-types.ts","src/shared/rpc-contract/jira/jira-params.ts","src/shared/rpc-contract/rpc-params-catalog.generated.ts"]'
+    steps:
+      - name: Checkout exact production source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.source }}
+          fetch-depth: 12
+          persist-credentials: false
+      - name: Verify immutable production source and scope
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git diff --exit-code
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          const actual = execFileSync('git', ['diff', '--name-only', process.env.BASE_SHA, 'HEAD'], { encoding: 'utf8' }).trim().split('\n').filter(Boolean).sort()
+          assert.deepEqual(actual, JSON.parse(process.env.JIRA_SEARCH_MODE === 'after' ? process.env.EXPECTED_AFTER : process.env.EXPECTED_BEFORE).sort())
+          JS
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: matrix.mode == 'after'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Run original required changed-code gate
+        if: matrix.mode == 'after'
+        run: |
+          timeout 1200 pnpm check:changed --base="$BASE_SHA" --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/jira-review-changed-gate.log"
+      - name: Execute the unmodified real pre-commit hook
+        if: matrix.mode == 'after'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "$HUSKY" != 0
+          git config user.name Afloat16
+          git config user.email 132809511+Afloat16@users.noreply.github.com
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: verify Jira mapped search hook" | tee "$RUNNER_TEMP/jira-review-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Load isolated actual-search proof after the production gate
+        run: |
+          git fetch --depth=1 origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:.github/validation/jira-mapped-search-proof.ts" > .jira-mapped-search-proof.ts
+          node --input-type=module <<'JS'
+          import { build } from 'esbuild'
+          import { access } from 'node:fs/promises'
+          import { resolve, dirname } from 'node:path'
+          import { pathToFileURL } from 'node:url'
+          await build({
+            entryPoints: ['.jira-mapped-search-proof.ts'],
+            outfile: '.cache/jira-mapped-search-proof.cjs',
+            bundle: true, platform: 'node', format: 'cjs', packages: 'external',
+            alias: { '@': resolve('src/renderer/src') },
+            plugins: [{ name: 'fixture-resource-urls', setup(build) {
+              build.onResolve({ filter: /\.json\?url$/ }, args => ({ path: resolve(dirname(args.importer), args.path.replace(/\?url$/, '')), namespace: 'fixture-resource-url' }))
+              build.onLoad({ filter: /.*/, namespace: 'fixture-resource-url' }, async args => {
+                await access(args.path)
+                return { contents: `export default ${JSON.stringify(pathToFileURL(args.path).href)}`, loader: 'js' }
+              })
+            } }]
+          })
+          JS
+      - name: Exercise actual host search HTTP and row copy prompts
+        run: |
+          timeout 120 node .cache/jira-mapped-search-proof.cjs | tee "$RUNNER_TEMP/jira-mapped-search-proof.json"
+      - name: Verify unchanged production source after the proof
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload review proof
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: jira-mapped-search-${{ matrix.mode }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/jira-mapped-search-proof.json
+            ${{ runner.temp }}/jira-review-changed-gate.log
+            ${{ runner.temp }}/jira-review-pre-commit.log
