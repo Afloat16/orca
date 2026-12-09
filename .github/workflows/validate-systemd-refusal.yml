@@ -1,0 +1,817 @@
+name: Validate installed systemd configuration refusals
+
+on:
+  push:
+    branches: [validate/systemd-refusal-60997-20261209]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-systemd-refusal-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  systemd:
+    name: systemd-${{ matrix.case }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include: [{"case":"before","source":"5df5b019ba1bfcfa586a4700a954b151bc32dbf0","tree":"36125de0c8fa22dabbbdd2c3a75f035aedf760ec"},{"case":"fixed","source":"55cb3bbf742a54265dba64eeec70990e0b0a9b04","tree":"e985418af50b5a168232fe1f9694419de2b343f7"}]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: ${{ matrix.source }}
+      SOURCE_TREE: ${{ matrix.tree }}
+      BASE_SHA: 5df5b019ba1bfcfa586a4700a954b151bc32dbf0
+      EXPECTED_FILES: '["src/cli/runtime/serve/supervision/serve-service-unit.ts","src/cli/runtime/launch.ts","src/cli/runtime/serve/supervision/serve-systemd-restart-policy.ts"]'
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.source }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify source identity and scope
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          if [ "$SOURCE_SHA" != "$BASE_SHA" ]; then
+            test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+            node --input-type=module -e 'import assert from "node:assert/strict"; import {execFileSync} from "node:child_process"; assert.deepEqual(execFileSync("git",["diff","--name-only",process.env.BASE_SHA,"HEAD"],{encoding:"utf8"}).trim().split("\n").sort(),JSON.parse(process.env.EXPECTED_FILES).sort())'
+          fi
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: matrix.case == 'fixed'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Install validation-only real manager scenario
+        run: |
+          mkdir -p "$RUNNER_TEMP/systemd-refusal-validation"
+          cat > "$RUNNER_TEMP/systemd-refusal-validation/sqlite-shmmap-fault.c" <<'SYSTEMD_VALIDATION_0'
+          #define _GNU_SOURCE
+          #include <dlfcn.h>
+          #include <errno.h>
+          #include <limits.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <sys/mman.h>
+          #include <sys/types.h>
+          #include <unistd.h>
+          
+          /* Validation only: model an unsupported file-backed mapping at the OS boundary. */
+          static int refuse_shm_mapping(int fd) {
+            const char *root = getenv("ORCA_VALIDATION_SHMMAP_ROOT");
+            if (!root || !*root || fd < 0) return 0;
+            char descriptor[64], path[PATH_MAX + 1];
+            snprintf(descriptor, sizeof(descriptor), "/proc/self/fd/%d", fd);
+            ssize_t count = readlink(descriptor, path, PATH_MAX);
+            if (count < 0) return 0;
+            path[count] = '\0';
+            size_t prefix_length = strlen(root);
+            return strncmp(path, root, prefix_length) == 0 && path[prefix_length] == '/' &&
+                   count >= 4 && strcmp(path + count - 4, "-shm") == 0;
+          }
+          
+          void *mmap(void *address, size_t length, int protection, int flags, int fd, off_t offset) {
+            if (refuse_shm_mapping(fd)) {
+              errno = ENODEV;
+              return MAP_FAILED;
+            }
+            static void *(*real_mmap)(void *, size_t, int, int, int, off_t);
+            if (!real_mmap) real_mmap = dlsym(RTLD_NEXT, "mmap");
+            return real_mmap(address, length, protection, flags, fd, offset);
+          }
+          
+          void *mmap64(void *address, size_t length, int protection, int flags, int fd, off64_t offset) {
+            if (refuse_shm_mapping(fd)) {
+              errno = ENODEV;
+              return MAP_FAILED;
+            }
+            static void *(*real_mmap64)(void *, size_t, int, int, int, off64_t);
+            if (!real_mmap64) real_mmap64 = dlsym(RTLD_NEXT, "mmap64");
+            return real_mmap64(address, length, protection, flags, fd, offset);
+          }
+          
+          SYSTEMD_VALIDATION_0
+          cat > "$RUNNER_TEMP/systemd-refusal-validation/sqlite-shmmap-entry.ts" <<'SYSTEMD_VALIDATION_1'
+          import { strict as assert } from 'node:assert'
+          import { runProcess } from '@orca/process-host'
+          import { superviseServeService } from '../../orca-daemon/src/cli/runtime/serve/supervision/serve-supervised-service'
+          import { readServeSupervisorBrake } from '../../orca-daemon/src/cli/runtime/serve/supervision/serve-supervisor-brake'
+          import { join } from 'node:path'
+          import { existsSync, mkdirSync } from 'node:fs'
+          import { resolveLocalServeRuntime } from '../../orca-daemon/src/cli/runtime/serve/startup/serve-orcad-launch'
+          import {
+            openProfileStateDatabase,
+            openProfileStateDatabaseReadOnly
+          } from '../../orca-daemon/src/main/persistence/profile-state/database/profile-state-database'
+          import { importProfileStateJson } from '../../orca-daemon/src/main/persistence/profile-state/documents/profile-state-documents'
+          import { bootstrapProfileStateAuthority } from '../../orca-daemon/src/main/persistence/profile-state/startup/profile-state-authority-bootstrap'
+          import { createLiveProfileStateStore } from '../../orca-daemon/src/main/persistence/profile-state/startup/profile-state-live-store-factory'
+          import { resolveOrcadExitCode } from '../../orca-daemon/src/main/orcad/serve-startup/orcad-exit-code'
+          import { selectServeRuntime } from '../../orca-daemon/src/main/orcad/serve-startup/orcad-local-serve-selection'
+          import {
+            encodeProfileStateWriterError,
+            decodeProfileStateWriterError
+          } from '../../orca-daemon/src/main/persistence/profile-state/writer/profile-state-writer-errors'
+          import {
+            formatServeRuntimeSelection,
+            parseServeRuntimeSelection
+          } from '../../orca-daemon/src/shared/remote-runtime/serve-supervisor/orcad-local-serve-selection'
+          
+          const [action, root, expected = 'fixed'] = process.argv.slice(2)
+          assert(root)
+          const options = {
+            userDataPath: root,
+            dataFile: join(root, 'orca-data.json'),
+            databaseFile: join(root, 'profile-state.db'),
+            profileId: 'local-default'
+          }
+          
+          function diagnostic(error: unknown): unknown {
+            if (!(error instanceof Error)) return String(error)
+            return {
+              name: error.name,
+              code: 'code' in error ? error.code : undefined,
+              errcode: 'errcode' in error ? error.errcode : undefined,
+              message: error.message,
+              cause: error.cause === undefined ? undefined : diagnostic(error.cause)
+            }
+          }
+          
+          if (action === 'seed') {
+            mkdirSync(root, { recursive: true })
+            const opened = openProfileStateDatabase(options.databaseFile, options.profileId)
+            try {
+              importProfileStateJson(
+                opened.db,
+                JSON.stringify({ settings: { theme: 'dark' }, sshTargets: [] })
+              )
+              opened.db.pragma('wal_checkpoint(TRUNCATE)')
+              if (expected === 'delete') opened.db.pragma('journal_mode = DELETE')
+              assert.equal(opened.db.pragma('integrity_check', { simple: true }), 'ok')
+              console.log(
+                JSON.stringify({ action, mode: opened.db.pragma('journal_mode', { simple: true }) })
+              )
+            } finally {
+              opened.db.close()
+            }
+          } else if (action === 'read' || action === 'bootstrap' || action === 'live') {
+            let caught: unknown
+            try {
+              if (action === 'read') {
+                openProfileStateDatabaseReadOnly(options.databaseFile, options.profileId).db.close()
+              } else if (action === 'live') {
+                await createLiveProfileStateStore(options, { workerPath: process.env.ORCA_VALIDATION_WRITER })
+              } else {
+                const result = bootstrapProfileStateAuthority(options)
+                if (expected === 'healthy') {
+                  const parsed = result.initialState?.takeParsedState?.()
+                  assert(parsed && typeof parsed === 'object' && 'settings' in parsed)
+                  const settings = parsed.settings
+                  assert(settings && typeof settings === 'object' && 'theme' in settings)
+                  assert.equal(settings.theme, 'dark')
+                }
+                result.authority?.close()
+              }
+            } catch (error) {
+              caught = error
+            }
+            console.log(
+              JSON.stringify({
+                action,
+                error: diagnostic(caught),
+                orcadExitCode: caught ? resolveOrcadExitCode(caught) : undefined
+              })
+            )
+            if (expected === 'healthy') {
+              assert.equal(caught, undefined)
+            } else {
+              assert(caught instanceof Error && 'code' in caught)
+              assert.equal(
+                caught.code,
+                expected === 'fixed'
+                  ? 'wal-shared-memory-unavailable'
+                  : action === 'bootstrap' || action === 'live'
+                    ? 'profile-state-recovery-required'
+                    : 'unreadable'
+              )
+              if (expected === 'fixed') {
+                assert.equal(resolveOrcadExitCode(caught), 78)
+                assert.match(caught.message, /ORCA_USER_DATA_PATH/)
+                assert.match(caught.message, /ORCA_USER_DATA/)
+                const decoded = decodeProfileStateWriterError(encodeProfileStateWriterError(caught))
+                assert.deepEqual(diagnostic(decoded), diagnostic(caught))
+              }
+            }
+          } else if (action === 'child-78') {
+            const exitCode = await superviseServeService({
+              userDataPath: root,
+              executable: process.execPath,
+              force: false,
+              runOnce: async () => {
+                const child = await runProcess({
+                  program: process.execPath,
+                  args: ['-e', 'process.exit(78)'],
+                  timeoutMs: 10_000
+                })
+                assert.equal(child.code, 78)
+                return child.code
+              },
+              setTimer: (callback) => {
+                const timer = setImmediate(callback)
+                return () => clearImmediate(timer)
+              }
+            })
+            const brake = readServeSupervisorBrake(root)
+            assert.equal(exitCode, 0)
+            assert.equal(brake?.failures.length, 6)
+            assert.match(brake?.gaveUp?.reason ?? '', /exited with code 78/)
+            console.log(JSON.stringify({ action, childExit78StillUsesCrashBrake: true, brake }))
+          } else if (action === 'mac-select') {
+            const appRoot = process.env.ORCA_VALIDATION_APP_ROOT
+            assert(appRoot)
+            const selection = await resolveLocalServeRuntime({
+              executable: process.execPath,
+              appRoot,
+              userDataPath: root,
+              usesMacUpdateHandoff: true
+            })
+            console.log(JSON.stringify({ action, selection }))
+            assert.equal(selection.kind, expected === 'fixed' ? 'blocked' : 'electron')
+            if (expected === 'healthy') {
+              assert(selection.kind === 'electron')
+              assert.match(selection.reason ?? '', /packaged macOS/)
+              assert.equal(existsSync(join(root, 'orcad-artifacts')), false)
+            }
+          } else if (action === 'select') {
+            const selection = await selectServeRuntime({
+              env: {},
+              platform: 'linux',
+              userDataPath: root,
+              templateDirs: []
+            })
+            console.log(JSON.stringify({ action, selection }))
+            assert.deepEqual(parseServeRuntimeSelection(formatServeRuntimeSelection(selection)), selection)
+            assert.equal(selection.kind, expected === 'fixed' ? 'blocked' : 'electron')
+          } else {
+            throw new Error(`Unknown proof action: ${action}`)
+          }
+          
+          SYSTEMD_VALIDATION_1
+          cat > "$RUNNER_TEMP/systemd-refusal-validation/sqlite-shmmap-cli.ts" <<'SYSTEMD_VALIDATION_2'
+          import { serveOrcaApp } from '../../orca-daemon/src/cli/runtime/launch'
+          
+          try {
+            process.exitCode = await serveOrcaApp({
+              json: process.argv.includes('--json'),
+              recipeJson: process.argv.includes('--recipe-json'),
+              supervise: process.argv.includes('--supervise')
+            })
+          } catch (error) {
+            console.error(error)
+            process.exitCode = 1
+          }
+          
+          SYSTEMD_VALIDATION_2
+          cat > "$RUNNER_TEMP/systemd-refusal-validation/sqlite-shmmap-build.mjs" <<'SYSTEMD_VALIDATION_3'
+          import { mkdirSync, readFileSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
+          import { createRequire } from 'node:module'
+          import { dirname, join, resolve } from 'node:path'
+          import { fileURLToPath, pathToFileURL } from 'node:url'
+          import { spawnSync } from 'node:child_process'
+          
+          const [sourceArg, buildArg, bunPath] = process.argv.slice(2)
+          if (!sourceArg || !buildArg) throw new Error('Pass source root and build directory')
+          const sourceRoot = resolve(sourceArg)
+          const buildRoot = resolve(buildArg)
+          const evidence = dirname(fileURLToPath(import.meta.url))
+          mkdirSync(buildRoot, { recursive: true })
+          if (!existsSync(join(buildRoot, 'node_modules'))) {
+            symlinkSync(join(sourceRoot, 'node_modules'), join(buildRoot, 'node_modules'), 'dir')
+          }
+          for (const [source, output] of [
+            ['sqlite-shmmap-entry.ts', 'proof-entry.ts'],
+            ['sqlite-shmmap-cli.ts', 'cli-entry.ts'],
+            ['systemd-service-render.ts', 'render-service.ts'],
+            ['systemd-service-install.ts', 'install-service.ts']
+          ]) {
+            const text = readFileSync(join(evidence, source), 'utf8').replaceAll(
+              '../../orca-daemon/',
+              `${sourceRoot.replaceAll('\\', '/')}/`
+            )
+            writeFileSync(join(buildRoot, output), text)
+          }
+          
+          const legacyUnit = spawnSync('git', ['show', '5df5b019ba1bfcfa586a4700a954b151bc32dbf0:src/cli/runtime/serve/supervision/serve-service-unit.ts'], { cwd: sourceRoot, encoding: 'utf8' })
+          if (legacyUnit.status !== 0) throw new Error(legacyUnit.stderr)
+          writeFileSync(join(buildRoot, 'legacy-serve-service-unit.ts'), legacyUnit.stdout.replaceAll("'../../../../shared/", "'" + sourceRoot.replaceAll('\\\\', '/') + "/src/shared/"))
+          writeFileSync(join(buildRoot, 'render-service-before.ts'), readFileSync(join(buildRoot, 'render-service.ts'), 'utf8').replace(sourceRoot.replaceAll('\\\\', '/') + '/src/cli/runtime/serve/supervision/serve-service-unit', './legacy-serve-service-unit'))
+          
+          const entries = [
+            [join(buildRoot, 'install-service.ts'), 'install-service.mjs', 'esm'],
+            [join(buildRoot, 'render-service.ts'), 'render-service.mjs', 'esm'],
+            [join(buildRoot, 'render-service-before.ts'), 'render-service-before.mjs', 'esm'],
+            [join(buildRoot, 'proof-entry.ts'), 'proof.mjs', 'esm'],
+            [join(buildRoot, 'cli-entry.ts'), 'cli.mjs', 'esm'],
+            [
+              join(
+                sourceRoot,
+                'src/main/persistence/profile-state/writer/profile-state-writer-worker-entry.ts'
+              ),
+              'writer.cjs',
+              'cjs'
+            ],
+            [
+              join(sourceRoot, 'src/main/orcad/orcad-local-serve-selection-entry.ts'),
+              'app/out/main/orcad/orcad-local-serve-selection-entry.js',
+              'cjs'
+            ]
+          ]
+          const external = ['node-pty/*', 'posthog-node', 'jsonc-parser']
+          const build = bunPath ? undefined : createRequire(join(sourceRoot, 'package.json'))('esbuild').build
+          const repositoryBuild = bunPath
+            ? undefined
+            : await import(
+                pathToFileURL(
+                  join(sourceRoot, 'config/scripts/orcad-distribution/server-bundle/orcad-entry-build.mjs')
+                ).href
+              )
+          for (const [entry, output, format] of entries) {
+            const outfile = join(buildRoot, output)
+            if (bunPath) {
+              const result = spawnSync(
+                resolve(bunPath),
+                [
+                  'build',
+                  entry,
+                  '--target=node',
+                  `--format=${format}`,
+                  '--conditions=orca-source',
+                  ...external.map((name) => `--external=${name}`),
+                  `--outfile=${outfile}`
+                ],
+                { cwd: sourceRoot, stdio: 'inherit' }
+              )
+              if (result.status !== 0) throw new Error(`Bundle failed: ${output}`)
+            } else {
+              await build({
+                ...repositoryBuild.ORCAD_COMMONJS_MODULE_OPTIONS,
+                absWorkingDir: sourceRoot,
+                entryPoints: [entry],
+                outfile,
+                bundle: true,
+                platform: 'node',
+                target: 'node24',
+                format,
+                conditions: ['orca-source'],
+                external: [...repositoryBuild.ORCAD_EXTERNAL_MODULES, 'posthog-node'],
+                plugins: repositoryBuild.ORCAD_BUNDLE_PLUGINS,
+                ...(format === 'esm'
+                  ? {
+                      banner: {
+                        js: "import { createRequire as _proofRequire } from 'node:module'; import { fileURLToPath as _proofPath } from 'node:url'; import { dirname as _proofDir } from 'node:path'; var __orcadModuleUrl = import.meta.url; const require = _proofRequire(import.meta.url); const __filename = _proofPath(import.meta.url); const __dirname = _proofDir(__filename);"
+                      }
+                    }
+                  : {})
+              })
+            }
+          }
+          
+          SYSTEMD_VALIDATION_3
+          cat > "$RUNNER_TEMP/systemd-refusal-validation/systemd-service-render.ts" <<'SYSTEMD_VALIDATION_4'
+          import { renderServeService, systemdQuote } from '../../orca-daemon/src/cli/runtime/serve/supervision/serve-service-unit'
+          
+          const { input, fixtureEnv, fixtureLog } = JSON.parse(process.argv[2])
+          const spec = renderServeService(input)
+          if (fixtureEnv) {
+            spec.content += '\n[Service]\n' + Object.entries(fixtureEnv).map(([key, value]) => 'Environment=' + systemdQuote(key + '=' + value)).join('\n') + '\n'
+          }
+          if (fixtureLog) {
+            spec.content += 'StandardOutput=append:' + systemdQuote(fixtureLog) + '\nStandardError=append:' + systemdQuote(fixtureLog) + '\n'
+          }
+          if (fixtureEnv) spec.content += 'RestartPreventExitStatus=77\n'
+          console.log(JSON.stringify(spec))
+          
+          SYSTEMD_VALIDATION_4
+          cat > "$RUNNER_TEMP/systemd-refusal-validation/systemd-service-install.ts" <<'SYSTEMD_VALIDATION_5'
+          import { installServeService } from '../../orca-daemon/src/cli/server/serve-service'
+          
+          console.log(JSON.stringify(await installServeService(JSON.parse(process.argv[2]))))
+          
+          SYSTEMD_VALIDATION_5
+          cat > "$RUNNER_TEMP/systemd-refusal-validation/systemd-service-verify.py" <<'SYSTEMD_VALIDATION_6'
+          import argparse
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import shlex
+          import shutil
+          import subprocess
+          import time
+          
+          parser = argparse.ArgumentParser()
+          parser.add_argument('--build', type=Path, required=True)
+          parser.add_argument('--fault-library', type=Path, required=True)
+          parser.add_argument('--dependencies', type=Path, required=True)
+          parser.add_argument('--expect', choices=('before', 'fixed'), required=True)
+          parser.add_argument('--node', type=Path, required=True)
+          parser.add_argument('--access-group', required=True)
+          args = parser.parse_args()
+          build = args.build.resolve()
+          node = args.node.resolve()
+          fault = args.fault_library.resolve()
+          dependencies = args.dependencies.resolve()
+          username = 'orcav' + str(os.getpid())
+          home = Path('/home') / username
+          created = False
+          services = []
+          receipts = []
+          base_env = {}
+          unit_dir = home / '.config/systemd/user'
+          
+          
+          def record(name, **data):
+              item = {'case': name, **data}
+              receipts.append(item)
+              print(json.dumps(item), flush=True)
+          
+          
+          def call(command, *, want=0, timeout=30):
+              result = subprocess.run(command, text=True, capture_output=True, timeout=timeout)
+              if want is not None:
+                  assert result.returncode == want, json.dumps({'cmd': command, 'exit': result.returncode,
+                                                                 'stdout': result.stdout, 'stderr': result.stderr})
+              return result
+          
+          
+          def user_call(command, extra=None, *, want=0, timeout=30):
+              env = {**base_env, **(extra or {})}
+              return call(['sudo', '-u', username, 'env',
+                           *[key + '=' + str(value) for key, value in env.items()], *map(str, command)],
+                          want=want, timeout=timeout)
+          
+          
+          def ctl(*arguments, want=0):
+              return user_call(['/usr/bin/systemctl', '--user', *arguments], want=want)
+          
+          
+          def write_user(path, text, mode=0o644):
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_text(text)
+              os.chmod(path, mode)
+              call(['sudo', 'chown', username + ':' + username, str(path)])
+          
+          
+          def state(name):
+              out = ctl('show', name,
+                        '--property=MainPID,ExecMainStatus,ExecMainCode,NRestarts,ActiveState,SubState,Result,RestartPreventExitStatus,FragmentPath,NeedDaemonReload').stdout
+              return dict(line.split('=', 1) for line in out.splitlines() if '=' in line)
+          
+          
+          def wait_for(name, predicate, label, timeout=40):
+              deadline = time.monotonic() + timeout
+              while time.monotonic() < deadline:
+                  current = state(name)
+                  if predicate(current):
+                      return current
+                  time.sleep(0.2)
+              raise AssertionError(json.dumps({'wait': label, 'unit': name, 'state': current,
+                                               'log': (home / (name + '.log')).read_text(errors='replace')
+                                               if (home / (name + '.log')).exists() else ''}))
+          
+          
+          def launched(case):
+              log = case['launches']
+              return log.read_text().splitlines() if log.exists() else []
+          
+          
+          def environment(profile):
+              return {
+                  'ORCA_BACKGROUND_LAUNCH': '1',
+                  'NODE_PATH': str(dependencies),
+                  'ORCA_USER_DATA_PATH': str(profile),
+                  'ORCA_APP_EXECUTABLE': str(node),
+                  'ORCA_SERVE_SUPERVISOR_APP_ROOT': str(build / 'app'),
+                  'LD_PRELOAD': str(fault),
+                  'ORCA_VALIDATION_SHMMAP_ROOT': str(profile)
+              }
+          
+          
+          def seed(profile):
+              result = user_call([node, build / 'proof.mjs', 'seed', profile], {
+                  'ORCA_VALIDATION_WRITER': str(build / 'writer.cjs'),
+                  'ORCA_VALIDATION_APP_ROOT': str(build / 'app')
+              })
+              assert json.loads(result.stdout)['action'] == 'seed', result.stdout
+              return hashlib.sha256((profile / 'profile-state.db').read_bytes()).hexdigest()
+          
+          
+          def install_case(label, *, legacy=True, default=False, shim=False):
+              profile = home / '.config/orca' if default else home / ('profile-' + label)
+              digest = seed(profile)
+              launcher = home / ('launch-' + label)
+              launch_log = home / ('launch-' + label + '.pids')
+              launcher_text = ('#!/bin/sh\nprintf "%s\\n" "$$" >> ' + shlex.quote(str(launch_log)) +
+                               '\nexec ' + shlex.quote(str(node)) + ' ' + shlex.quote(str(build / 'cli.mjs')) + ' "$@"\n')
+              write_user(launcher, launcher_text, 0o755)
+              fixture_env = environment(profile)
+              shim_dir = home / ('bin-' + label)
+              reload_log = home / ('reload-' + label + '.log')
+              fail_marker = home / ('fail-reload-' + label)
+              path = str(node.parent) + ':/usr/bin:/bin'
+              if shim:
+                  shim_dir.mkdir()
+                  call(['sudo', 'chown', username + ':' + username, str(shim_dir)])
+                  wrapper = ('#!/bin/sh\nif [ "$1" = "--user" ] && [ "$2" = "daemon-reload" ]; then\n'
+                             '  printf "reload\\n" >> ' + shlex.quote(str(reload_log)) + '\n'
+                             '  if [ -f ' + shlex.quote(str(fail_marker)) + ' ]; then\n'
+                             '    rm ' + shlex.quote(str(fail_marker)) + '\n'
+                             '    echo "validation-only first daemon-reload refusal" >&2\n    exit 1\n  fi\nfi\n'
+                             'exec /usr/bin/systemctl "$@"\n')
+                  write_user(shim_dir / 'systemctl', wrapper, 0o755)
+                  path = str(shim_dir) + ':' + path
+              input_spec = {
+                  'platform': 'linux', 'homeDir': str(home), 'command': str(launcher),
+                  'userDataPath': str(profile), 'defaultUserDataPath': str(home / '.config/orca'),
+                  'path': path, 'port': '45678', 'bind': '127.0.0.1'
+              }
+              renderer = build / ('render-service-before.mjs' if legacy else 'render-service.mjs')
+              payload = {'input': input_spec, **({'fixtureEnv': fixture_env} if legacy else {})}
+              spec = json.loads(call([str(node), str(renderer), json.dumps(payload)]).stdout)
+              fixture_log = home / (spec['name'] + '.log')
+              if legacy:
+                  payload['fixtureLog'] = str(fixture_log)
+              spec = json.loads(call([str(node), str(renderer), json.dumps(payload)]).stdout)
+              unit_path = Path(spec['unitPath'])
+              launcher_text = ('#!/bin/sh\n' +
+                               ''.join('export ' + key + '=' + shlex.quote(str(value)) + '\n' for key, value in fixture_env.items()) +
+                               'printf "%s\\n" "$$" >> ' + shlex.quote(str(launch_log)) +
+                               '\nexec ' + shlex.quote(str(node)) + ' ' + shlex.quote(str(build / 'cli.mjs')) +
+                               ' "$@" >> ' + shlex.quote(str(fixture_log)) + ' 2>&1\n')
+              write_user(launcher, launcher_text, 0o755)
+              services.append(spec['name'])
+              if legacy:
+                  write_user(unit_path, spec['content'])
+                  ctl('daemon-reload')
+              else:
+                  options = {'command': str(launcher), 'port': '45678', 'bind': '127.0.0.1', 'dryRun': False}
+                  installed = user_call([node, build / 'install-service.mjs', json.dumps(options)],
+                                        {'ORCA_USER_DATA_PATH': str(profile), 'PATH': path})
+                  report = json.loads(installed.stdout)
+                  assert report['installed'] is True and report['name'] == spec['name'], report
+                  assert unit_path.read_text() == spec['content'], 'actual installer must use the current template'
+              old = state(spec['name'])
+              if legacy:
+                  assert '77' in old['RestartPreventExitStatus'].split(), old
+              assert ('78' in old['RestartPreventExitStatus'].split()) == (not legacy and args.expect == 'fixed'), old
+              return {'label': label, 'name': spec['name'], 'unit': unit_path, 'initial': spec['content'],
+                      'profile': profile, 'digest': digest, 'launcher': launcher, 'launcher_text': launcher_text,
+                      'launches': launch_log, 'reload_log': reload_log, 'fail_marker': fail_marker,
+                      'log': fixture_log, 'legacy': legacy, 'already_started': not legacy}
+          
+          
+          def assert_profile_unchanged(case):
+              assert hashlib.sha256((case['profile'] / 'profile-state.db').read_bytes()).hexdigest() == case['digest']
+              assert not (case['profile'] / 'serve-supervisor-brake.json').exists()
+          
+          
+          def start_refusal(case, *, migrated):
+              if not case['already_started']:
+                  ctl('start', case['name'])
+              first = wait_for(case['name'],
+                               lambda s: s['ExecMainStatus'] == '78' and s['MainPID'] == '0',
+                               'actual configuration refusal')
+              first_count = len(launched(case))
+              assert first_count == 1, (first, launched(case))
+              time.sleep(12)
+              final = state(case['name'])
+              assert final['ExecMainStatus'] == '78', final
+              assert final['NRestarts'] == '0', final
+              assert len(launched(case)) == 1
+              assert '78' in final['RestartPreventExitStatus'].split(), final
+              if case['legacy']:
+                  assert '77' in final['RestartPreventExitStatus'].split(), final
+              assert 'SQLITE_IOERR_SHMMAP' in case['log'].read_text(), case['log'].read_text()
+              text = case['unit'].read_text()
+              assert text.startswith(case['initial']), 'existing ExecStart/environment/settings changed'
+              if migrated:
+                  assert 'RestartPreventExitStatus=78' in text[len(case['initial']):]
+              else:
+                  assert text == case['initial'], 'fresh template should already have the live policy'
+              assert_profile_unchanged(case)
+              record(case['label'], mainExit=78, starts=1, nRestarts=0,
+                     afterSeconds=12, livePrevent=final['RestartPreventExitStatus'],
+                     initialUnitPreserved=True, automaticMigration=migrated)
+          
+          
+          def await_stopped(case):
+              stopped = wait_for(case['name'],
+                                 lambda s: s['MainPID'] == '0' and s['SubState'] != 'auto-restart',
+                                 'explicit stop after migration failure')
+              time.sleep(12)
+              final = state(case['name'])
+              assert final['MainPID'] == '0' and final['NRestarts'] == '0', final
+              assert len(launched(case)) == 1
+              assert '[serve] Could not update ' in case['log'].read_text(), case['log'].read_text()
+              assert 'SQLITE_IOERR_SHMMAP' not in case['log'].read_text(), 'must stop before profile startup'
+              assert_profile_unchanged(case)
+              return final
+          
+          
+          try:
+              print(call(['/usr/bin/systemctl', '--version']).stdout, flush=True)
+              call(['sudo', 'useradd', '--create-home', '--shell', '/bin/bash', username])
+              created = True
+              uid = call(['id', '-u', username]).stdout.strip()
+              runner_group = args.access_group
+              call(['sudo', 'usermod', '-a', '-G', runner_group, username])
+              base_env = {
+                  'HOME': str(home), 'USER': username, 'LOGNAME': username,
+                  'PATH': str(node.parent) + ':/usr/bin:/bin',
+                  'XDG_RUNTIME_DIR': '/run/user/' + uid,
+                  'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/run/user/' + uid + '/bus',
+                  'ORCA_BACKGROUND_LAUNCH': '1', 'NODE_PATH': str(dependencies)
+              }
+              call(['sudo', 'loginctl', 'enable-linger', username])
+              call(['sudo', 'systemctl', 'start', 'user@' + uid + '.service'])
+              for _ in range(100):
+                  if Path('/run/user/' + uid + '/bus').exists():
+                      break
+                  time.sleep(0.1)
+              assert Path('/run/user/' + uid + '/bus').exists(), 'real user systemd manager must be available'
+              ctl('show-environment')
+              user_call([node, '--version'])
+              unit_dir.mkdir(parents=True, exist_ok=True)
+              call(['sudo', 'chown', '-R', username + ':' + username, str(home / '.config')])
+          
+              legacy = install_case('existing-default-unit', default=True)
+              before_text = legacy['unit'].read_text()
+              for flags in (['--json'], ['--json', '--supervise']):
+                  result = user_call([node, build / 'cli.mjs', *flags],
+                                     {**environment(legacy['profile']), 'INVOCATION_ID': '1' * 32}, want=78)
+                  envelope = json.loads(result.stdout)
+                  assert envelope['error']['code'] == 'runtime_serve_configuration', result.stdout
+                  assert 'SQLITE_IOERR_SHMMAP' in envelope['error']['message']
+                  assert legacy['unit'].read_text() == before_text
+                  assert_profile_unchanged(legacy)
+              record('manual-direct-and-supervise', exit=78, inheritedInvocationDoesNotProveOwnership=True,
+                     installedUnitUnchanged=True, noCrashBrake=True)
+          
+              if args.expect == 'before':
+                  ctl('start', legacy['name'])
+                  first = wait_for(legacy['name'],
+                                   lambda s: s['ExecMainStatus'] == '78' and s['SubState'] == 'auto-restart',
+                                   'preceding source schedules systemd restart')
+                  final = wait_for(legacy['name'],
+                                   lambda s: int(s['NRestarts']) >= 1 and len(launched(legacy)) >= 2,
+                                   'preceding source actually restarts', timeout=25)
+                  assert '78' not in final['RestartPreventExitStatus'].split()
+                  assert legacy['unit'].read_text() == before_text
+                  assert_profile_unchanged(legacy)
+                  record('baseline-systemd-restarts-configuration-refusal',
+                         firstExit=int(first['ExecMainStatus']), starts=len(launched(legacy)),
+                         nRestarts=int(final['NRestarts']), source='5df5b019', exactInvariantFails=True)
+                  ctl('stop', legacy['name'])
+              else:
+                  start_refusal(legacy, migrated=True)
+                  fresh = install_case('new-custom-profile-unit', legacy=False)
+                  assert fresh['name'].startswith('orca-serve-')
+                  start_refusal(fresh, migrated=False)
+          
+                  # Ordinary service failures remain subject to the same on-failure policy.
+                  write_user(fresh['launcher'], '#!/bin/sh\nprintf "%s\\n" "$$" >> ' +
+                             shlex.quote(str(fresh['launches'])) + '\nexit 1\n', 0o755)
+                  ctl('reset-failed', fresh['name'])
+                  ctl('start', fresh['name'])
+                  ordinary = wait_for(fresh['name'],
+                                      lambda s: int(s['NRestarts']) >= 1 and len(launched(fresh)) >= 3,
+                                      'ordinary status 1 still restarts', timeout=25)
+                  assert ordinary['ExecMainStatus'] == '1', ordinary
+                  record('ordinary-service-exit-1', nRestarts=int(ordinary['NRestarts']),
+                         livePrevent=ordinary['RestartPreventExitStatus'])
+                  ctl('stop', fresh['name'])
+          
+                  unwritable = install_case('unwritable-installed-unit')
+                  os.chmod(unit_dir, 0o555)
+                  try:
+                      ctl('start', unwritable['name'])
+                      final = await_stopped(unwritable)
+                      assert unwritable['unit'].read_text() == unwritable['initial']
+                      assert '78' not in final['RestartPreventExitStatus'].split()
+                      record('unwritable-unit-explicitly-stops', starts=1, nRestarts=0,
+                             observedExit=final['ExecMainStatus'], originalUnitPreserved=True)
+                  finally:
+                      os.chmod(unit_dir, 0o755)
+          
+                  reload_case = install_case('reload-retry-existing-custom-unit', shim=True)
+                  write_user(reload_case['fail_marker'], 'fail exactly the next daemon-reload\n')
+                  ctl('start', reload_case['name'])
+                  failed = await_stopped(reload_case)
+                  assert '78' not in failed['RestartPreventExitStatus'].split(), failed
+                  assert 'validation-only first daemon-reload refusal' in reload_case['log'].read_text()
+                  migrated_text = reload_case['unit'].read_text()
+                  assert migrated_text.startswith(reload_case['initial'])
+                  assert 'RestartPreventExitStatus=78' in migrated_text[len(reload_case['initial']):]
+                  assert reload_case['reload_log'].read_text().splitlines() == ['reload']
+                  saved_time = reload_case['unit'].stat().st_mtime_ns
+                  record('reload-failure-explicitly-stops', starts=1, nRestarts=0,
+                         fileUpdated=True, livePolicyStillOld=True)
+                  # Do not reload the manager or rewrite the file before retrying the actual entry point.
+                  ctl('reset-failed', reload_case['name'])
+                  ctl('start', reload_case['name'])
+                  wait_for(reload_case['name'],
+                           lambda s: s['ExecMainStatus'] == '78' and s['MainPID'] == '0' and len(launched(reload_case)) == 2,
+                           'previously written policy is reloaded on the next start')
+                  time.sleep(12)
+                  recovered = state(reload_case['name'])
+                  assert recovered['NRestarts'] == '0' and recovered['ExecMainStatus'] == '78', recovered
+                  assert len(launched(reload_case)) == 2
+                  assert {'77', '78'} <= set(recovered['RestartPreventExitStatus'].split()), recovered
+                  assert reload_case['unit'].read_text() == migrated_text
+                  assert reload_case['unit'].stat().st_mtime_ns == saved_time
+                  assert reload_case['reload_log'].read_text().splitlines() == ['reload', 'reload']
+                  assert 'SQLITE_IOERR_SHMMAP' in reload_case['log'].read_text()
+                  assert_profile_unchanged(reload_case)
+                  record('written-policy-reload-recovery', starts=2, nRestarts=0, mainExit=78,
+                         fileUnchanged=True, livePrevent=recovered['RestartPreventExitStatus'])
+          
+              record('completed', mode=args.expect, receiptCount=len(receipts))
+          finally:
+              if created:
+                  os.chmod(unit_dir, 0o755) if unit_dir.exists() else None
+                  for name in services:
+                      try:
+                          print(json.dumps({'unit': name, 'final': state(name)}), flush=True)
+                          path = home / (name + '.log')
+                          if path.exists():
+                              print(json.dumps({'unit': name, 'serviceLog': path.read_text(errors='replace')}), flush=True)
+                          ctl('stop', name, want=None)
+                      except Exception as error:
+                          print(json.dumps({'cleanupUnit': name, 'error': str(error)}), flush=True)
+                  call(['sudo', 'loginctl', 'terminate-user', username], want=None)
+                  call(['sudo', 'loginctl', 'disable-linger', username], want=None)
+                  call(['sudo', 'userdel', '--remove', username], want=None)
+          
+          SYSTEMD_VALIDATION_6
+      - name: Build actual CLI installer and profile entries
+        run: |
+          cc -shared -fPIC -Wall -Wextra -Werror -o "$RUNNER_TEMP/systemd-refusal-validation/fault.so" "$RUNNER_TEMP/systemd-refusal-validation/sqlite-shmmap-fault.c" -ldl
+          node "$RUNNER_TEMP/systemd-refusal-validation/sqlite-shmmap-build.mjs" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/systemd-refusal-build"
+      - name: Verify actual systemd and existing-unit upgrade
+        env:
+          SYSTEMD_EXPECT: ${{ matrix.case }}
+        run: |
+          timeout 300 sudo python3 "$RUNNER_TEMP/systemd-refusal-validation/systemd-service-verify.py" --build "$RUNNER_TEMP/systemd-refusal-build" --fault-library "$RUNNER_TEMP/systemd-refusal-validation/fault.so" --expect "$SYSTEMD_EXPECT" --dependencies "$GITHUB_WORKSPACE/node_modules" --node "$(command -v node)" --access-group "$(id -gn)" | tee "$RUNNER_TEMP/systemd-production-proof.log"
+      - name: Run required changed-code gate
+        if: matrix.case == 'fixed'
+        run: |
+          timeout 1200 pnpm check:changed --base="$BASE_SHA" --maxWorkers=1 --timeout=20 | tee "$RUNNER_TEMP/systemd-full-gate.log"
+      - name: Execute original candidate pre-commit hook
+        if: matrix.case == 'fixed'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name Afloat
+          git config user.email ShuffleMonkey@163.com
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: verify installed service refusal contribution hook" | tee "$RUNNER_TEMP/systemd-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Verify contribution source remains unchanged
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload exact-source proof
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: systemd-refusal-${{ matrix.case }}-${{ matrix.source }}
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/systemd-production-proof.log
+            ${{ runner.temp }}/systemd-full-gate.log
+            ${{ runner.temp }}/systemd-pre-commit.log
