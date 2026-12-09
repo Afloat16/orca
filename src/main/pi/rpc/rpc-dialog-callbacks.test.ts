@@ -93,6 +93,31 @@ describe('PiRpcDialogCallbacks size and count budget', () => {
     expect(h.sent).toEqual([])
     expect(h.transitions).toEqual([])
 
+    h.dialogs.receive({
+      type: 'extension_ui_request',
+      id: 'notify-1',
+      method: 'notify',
+      message: 'command completed without a model call',
+      notifyType: 'info'
+    })
+    expect(h.transitions).toMatchObject([
+      {
+        steps: [
+          {
+            resolution: {
+              body: {
+                kind: 'status',
+                tone: 'info',
+                text: 'command completed without a model call'
+              }
+            }
+          }
+        ]
+      }
+    ])
+    expect(h.dialogs.hasPending).toBe(false)
+    h.transitions.length = 0
+
     for (let i = 0; i < PI_RPC_MAX_PENDING_DIALOGS; i += 1) {
       h.dialogs.receive({
         type: 'extension_ui_request',

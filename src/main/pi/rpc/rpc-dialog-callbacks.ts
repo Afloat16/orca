@@ -17,7 +17,6 @@ import type { AgentChildWorkEvidence } from '../../../shared/agent-status/child-
 
 type Callback = { presentation: PiRpcDialogPresentation; claimed: boolean; bytes: number }
 const DECORATION = new Set([
-  'notify',
   'setStatus',
   'setWidget',
   'setTitle',
@@ -81,10 +80,35 @@ export class PiRpcDialogCallbacks {
     ) {
       return
     }
+    const id = typeof frame.id === 'string' || typeof frame.id === 'number' ? frame.id : null
+    // One-way command feedback belongs in history without taking a pending dialog slot.
+    if (frame.method === 'notify') {
+      if (
+        id !== null &&
+        typeof frame.message === 'string' &&
+        frame.message.trim() !== '' &&
+        Buffer.byteLength(JSON.stringify(frame)) <= PI_RPC_MAX_DIALOG_BYTES
+      ) {
+        this.lane.apply([
+          {
+            type: 'item.close',
+            item: `notify:${id}`,
+            body: {
+              kind: 'status',
+              tone:
+                frame.notifyType === 'warning' || frame.notifyType === 'error'
+                  ? frame.notifyType
+                  : 'info',
+              text: frame.message
+            }
+          }
+        ])
+      }
+      return
+    }
     if (typeof frame.method === 'string' && DECORATION.has(frame.method)) {
       return
     }
-    const id = typeof frame.id === 'string' || typeof frame.id === 'number' ? frame.id : null
     if (id !== null && this.pending.has(String(id))) {
       throw new Error('Pi dialog identity or capacity violation')
     }
