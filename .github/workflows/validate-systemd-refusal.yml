@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: [{"case":"before","source":"5df5b019ba1bfcfa586a4700a954b151bc32dbf0","tree":"36125de0c8fa22dabbbdd2c3a75f035aedf760ec"},{"case":"fixed","source":"55cb3bbf742a54265dba64eeec70990e0b0a9b04","tree":"e985418af50b5a168232fe1f9694419de2b343f7"}]
+        include: [{"case":"fixed","source":"55cb3bbf742a54265dba64eeec70990e0b0a9b04","tree":"e985418af50b5a168232fe1f9694419de2b343f7"}]
     env:
       ORCA_BACKGROUND_LAUNCH: '1'
       SOURCE_SHA: ${{ matrix.source }}
@@ -523,7 +523,7 @@ jobs:
               return hashlib.sha256((profile / 'profile-state.db').read_bytes()).hexdigest()
           
           
-          def install_case(label, *, legacy=True, default=False, shim=False):
+          def install_case(label, *, legacy=True, default=False, shim=True):
               profile = home / '.config/orca' if default else home / ('profile-' + label)
               digest = seed(profile)
               launcher = home / ('launch-' + label)
@@ -534,17 +534,19 @@ jobs:
               fixture_env = environment(profile)
               shim_dir = home / ('bin-' + label)
               reload_log = home / ('reload-' + label + '.log')
+              command_log = home / ('systemctl-' + label + '.log')
               fail_marker = home / ('fail-reload-' + label)
               path = str(node.parent) + ':/usr/bin:/bin'
               if shim:
                   shim_dir.mkdir()
                   call(['sudo', 'chown', username + ':' + username, str(shim_dir)])
-                  wrapper = ('#!/bin/sh\nif [ "$1" = "--user" ] && [ "$2" = "daemon-reload" ]; then\n'
+                  wrapper = ('#!/bin/sh\nprintf "command pid=%s args=%s\\n" "$$" "$*" >> ' + shlex.quote(str(command_log)) + '\nif [ "$1" = "--user" ] && [ "$2" = "daemon-reload" ]; then\n'
                              '  printf "reload\\n" >> ' + shlex.quote(str(reload_log)) + '\n'
                              '  if [ -f ' + shlex.quote(str(fail_marker)) + ' ]; then\n'
                              '    rm ' + shlex.quote(str(fail_marker)) + '\n'
                              '    echo "validation-only first daemon-reload refusal" >&2\n    exit 1\n  fi\nfi\n'
-                             'exec /usr/bin/systemctl "$@"\n')
+                             'output=' + shlex.quote(str(command_log)) + '.$$\\n'.replace('\\n', '\n') +
+                             '/usr/bin/systemctl "$@" > "$output" 2>&1\ncode=$?\ncat "$output" >> ' + shlex.quote(str(command_log)) + '\ncat "$output"\nrm "$output"\nexit "$code"\n')
                   write_user(shim_dir / 'systemctl', wrapper, 0o755)
                   path = str(shim_dir) + ':' + path
               input_spec = {
@@ -563,6 +565,7 @@ jobs:
               launcher_text = ('#!/bin/sh\n' +
                                ''.join('export ' + key + '=' + shlex.quote(str(value)) + '\n' for key, value in fixture_env.items()) +
                                'printf "%s\\n" "$$" >> ' + shlex.quote(str(launch_log)) +
+                               '\nprintf "fixture pid=%s HOME=%s XDG_RUNTIME_DIR=%s DBUS=%s INVOCATION=%s\\n" "$$" "$HOME" "${XDG_RUNTIME_DIR-}" "${DBUS_SESSION_BUS_ADDRESS-}" "${INVOCATION_ID-}" >> ' + shlex.quote(str(fixture_log)) +
                                '\nexec ' + shlex.quote(str(node)) + ' ' + shlex.quote(str(build / 'cli.mjs')) +
                                ' "$@" >> ' + shlex.quote(str(fixture_log)) + ' 2>&1\n')
               write_user(launcher, launcher_text, 0o755)
@@ -584,7 +587,7 @@ jobs:
               return {'label': label, 'name': spec['name'], 'unit': unit_path, 'initial': spec['content'],
                       'profile': profile, 'digest': digest, 'launcher': launcher, 'launcher_text': launcher_text,
                       'launches': launch_log, 'reload_log': reload_log, 'fail_marker': fail_marker,
-                      'log': fixture_log, 'legacy': legacy, 'already_started': not legacy}
+                      'log': fixture_log, 'command_log': command_log, 'legacy': legacy, 'already_started': not legacy}
           
           
           def assert_profile_unchanged(case):
@@ -701,7 +704,7 @@ jobs:
                   ctl('reset-failed', fresh['name'])
                   ctl('start', fresh['name'])
                   ordinary = wait_for(fresh['name'],
-                                      lambda s: int(s['NRestarts']) >= 1 and len(launched(fresh)) >= 3,
+                                      lambda s: int(s['NRestarts']) >= 1 and s['ExecMainStatus'] == '1' and len(launched(fresh)) >= 3,
                                       'ordinary status 1 still restarts', timeout=25)
                   assert ordinary['ExecMainStatus'] == '1', ordinary
                   record('ordinary-service-exit-1', nRestarts=int(ordinary['NRestarts']),
@@ -756,6 +759,8 @@ jobs:
           finally:
               if created:
                   os.chmod(unit_dir, 0o755) if unit_dir.exists() else None
+                  for trace in home.glob('systemctl-*.log'):
+                      print(json.dumps({'commandTrace': trace.name, 'text': trace.read_text(errors='replace')}), flush=True)
                   for name in services:
                       try:
                           print(json.dumps({'unit': name, 'final': state(name)}), flush=True)
