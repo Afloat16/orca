@@ -1,100 +1,166 @@
-name: Validate precheck EOF merge resolution
+name: Validate precheck EOF regression
 
 on:
   push:
-    branches: [validate/batch2-precheck-eof-merge-20261208]
-  workflow_dispatch:
+    branches:
+      - validate/batch2-precheck-eof-merge-20261208
 
 permissions:
   contents: read
 
-concurrency:
-  group: validate-precheck-eof-${{ github.ref }}
-  cancel-in-progress: true
-
-defaults:
-  run:
-    shell: bash
-
 jobs:
-  changed:
-    name: ${{ matrix.slug }}
+  precheck:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        include: [{"slug":"precheck-stdin-eof","source":"7eb24d9380e1a667215f8c5fab9e183d210d394b","tree":"64bfc90f853cd0d0b0a5c9276e3836751a8b3e4b","base":"fe6e3fcc00388a55425e841073a7a692f0174ffe","files":["src/main/automations/dispatch/precheck-runner.ts","src/main/automations/dispatch/precheck-runner.test.ts"]}]
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
     env:
+      SOURCE_SHA: 908add2dc95ed392036c18a0905bebb525d5dfa9
+      SOURCE_TREE: 36d32cdf258fad283f3c799635dbb89181d802c1
+      PREVIOUS_SHA: 7eb24d9380e1a667215f8c5fab9e183d210d394b
+      PR_BASE_SHA: fe6e3fcc00388a55425e841073a7a692f0174ffe
       ORCA_BACKGROUND_LAUNCH: '1'
-      SOURCE_SHA: ${{ matrix.source }}
-      SOURCE_TREE: ${{ matrix.tree }}
-      BASE_SHA: ${{ matrix.base }}
-      EXPECTED_FILES: ${{ toJson(matrix.files) }}
     steps:
-      - name: Checkout exact contribution
+      - name: Checkout exact candidate source
         uses: actions/checkout@v6
         with:
-          ref: ${{ matrix.source }}
+          ref: 908add2dc95ed392036c18a0905bebb525d5dfa9
           fetch-depth: 3
           persist-credentials: false
-      - name: Verify contribution identity and scope
+
+      - name: Verify source identity and exact delta
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
-          test "$(git rev-parse HEAD^2)" = "$BASE_SHA"
+          test "$(git rev-list --parents -n 1 HEAD)" = "$SOURCE_SHA $PREVIOUS_SHA"
+          git merge-base --is-ancestor "$PR_BASE_SHA" HEAD
           git diff --exit-code
           node --input-type=module <<'JS'
           import assert from 'node:assert/strict'
           import { execFileSync } from 'node:child_process'
-          const actual = execFileSync('git', ['diff', '--name-only', process.env.BASE_SHA, process.env.SOURCE_SHA], { encoding: 'utf8' }).trim().split('\n').sort()
-          assert.deepEqual(actual, JSON.parse(process.env.EXPECTED_FILES).sort())
+          const files = execFileSync('git', ['diff', '--name-only', process.env.PREVIOUS_SHA, 'HEAD'], { encoding: 'utf8' }).trim().split('\n')
+          assert.deepEqual(files, [
+            'src/main/automations/dispatch/precheck-runner-stdin-eof.live-shell.test.ts',
+            'src/main/automations/dispatch/precheck-runner.test.ts'
+          ])
           JS
-      - name: Install frozen repository dependencies
+
+      - name: Install the repository toolchain and frozen dependencies
         uses: ./.github/actions/install-node-dependencies
         with:
           native-runtime: node
           node-version: '24'
           cache-pnpm-store: 'false'
           persist-native-cache: 'false'
-      - name: Install frozen mobile dependencies
+
+      - name: Install frozen mobile dependencies with repository lifecycle scripts
         uses: ./.github/actions/install-mobile-dependencies
-      - name: Run required repository changed-code gate
+
+      - name: Require the real EOF regression to reject the original stdin pipe
         run: |
-          timeout 1200 pnpm check:changed --base="$BASE_SHA" --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/changed-gate.log"
-      - name: Exercise real precheck subprocess regressions
+          source=src/main/automations/dispatch/precheck-runner.ts
+          regression=src/main/automations/dispatch/precheck-runner-stdin-eof.live-shell.test.ts
+          tests_before="$(git hash-object "$regression")"
+          trap 'git restore --source "$SOURCE_SHA" --worktree "$source"' EXIT
+          git show "$PR_BASE_SHA:$source" > "$source"
+          set +e
+          timeout 900 pnpm test "$regression" --maxWorkers=2 \
+            --reporter=json --outputFile="$RUNNER_TEMP/precheck-eof-old.json" \
+            > "$RUNNER_TEMP/precheck-eof-old.log" 2>&1
+          status=$?
+          set -e
+          git restore --source "$SOURCE_SHA" --worktree "$source"
+          trap - EXIT
+          cat "$RUNNER_TEMP/precheck-eof-old.log"
+          test "$status" -eq 1
+          test "$(git hash-object "$regression")" = "$tests_before"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'precheck-eof-old.json'), 'utf8'))
+          assert.equal(report.numTotalTests, 1)
+          assert.equal(report.numFailedTests, 1)
+          assert.equal(report.numPassedTests, 0)
+          assert.equal(report.numRuntimeErrorTestSuites ?? 0, 0)
+          const failed = report.testResults.flatMap(result => result.assertionResults).filter(result => result.status === 'failed')
+          assert.equal(failed.length, 1)
+          assert.match(failed[0].fullName, /gives a precheck that reads stdin to EOF an empty input stream/)
+          const failure = failed[0].failureMessages.join('\n')
+          assert.match(failure, /timedOut/)
+          assert.match(failure, /true/)
+          console.log('The unmocked EOF regression fails with the original stdin pipe')
+          JS
+          git diff --exit-code
+
+      - name: Verify real EOF handling and the existing precheck regressions
         run: |
-          timeout 300 pnpm test src/main/automations/dispatch/precheck-runner.test.ts --maxWorkers=2 | tee "$RUNNER_TEMP/precheck-regression.log"
-      - name: Execute original pre-commit hook
+          timeout 900 pnpm test src/main/automations/dispatch/precheck-runner.test.ts src/main/automations/dispatch/precheck-runner-stdin-eof.live-shell.test.ts --maxWorkers=2 \
+            --reporter=json --outputFile="$RUNNER_TEMP/precheck-eof-new.json" \
+            | tee "$RUNNER_TEMP/precheck-eof-new.log"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'precheck-eof-new.json'), 'utf8'))
+          assert.equal(report.numTotalTests, 7)
+          assert.equal(report.numFailedTests, 0)
+          assert.equal(report.numPassedTests, 7)
+          assert.equal(report.numRuntimeErrorTestSuites ?? 0, 0)
+          console.log('Existing precheck coverage and unmocked EOF regression: 7 passed')
+          JS
+
+      - name: Run the original changed-code gate for the complete PR delta
+        run: |
+          timeout 900 pnpm check:changed --base="$PR_BASE_SHA" --maxWorkers=2 --timeout=15 \
+            | tee "$RUNNER_TEMP/precheck-eof-check-changed.log"
+
+      - name: Build the production main target
+        env:
+          ORCA_ELECTRON_VITE_TARGET: main
+        run: |
+          timeout 900 pnpm run build:electron-vite --config config/electron-vite-target.config.cts --ignoreConfigWarning \
+            | tee "$RUNNER_TEMP/precheck-eof-main-build.log"
+
+      - name: Execute the real pre-commit hook on the exact candidate delta
         run: |
           git diff --exit-code
           pnpm run prepare
           test "$(git config core.hooksPath)" = .husky/_
           test -x .husky/_/pre-commit
           test "${HUSKY-}" != 0
-          git config user.name Afloat16
-          git config user.email 132809511+Afloat16@users.noreply.github.com
-          git reset --soft "$BASE_SHA"
-          git commit -m "ci: verify original contribution hook" | tee "$RUNNER_TEMP/pre-commit.log"
+          git config user.name Afloat
+          git config user.email ShuffleMonkey@163.com
+          git reset --soft "$PREVIOUS_SHA"
+          git commit -m 'test(automations): exercise precheck EOF through the real shell' \
+            | tee "$RUNNER_TEMP/precheck-eof-pre-commit.log"
           test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
-          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          test "$(git rev-parse HEAD^)" = "$PREVIOUS_SHA"
+          git diff --exit-code
+          git diff --cached --exit-code
           git checkout --detach "$SOURCE_SHA"
-      - name: Verify unchanged source
+
+      - name: Verify unchanged source after checks
         if: always()
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
           git diff --exit-code
           git diff --cached --exit-code
-      - name: Upload validation receipts
+
+      - name: Upload regression and gate receipts
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.slug }}-gate
+          name: precheck-eof-60854
+          path: |
+            ${{ runner.temp }}/precheck-eof-old.json
+            ${{ runner.temp }}/precheck-eof-old.log
+            ${{ runner.temp }}/precheck-eof-new.json
+            ${{ runner.temp }}/precheck-eof-new.log
+            ${{ runner.temp }}/precheck-eof-check-changed.log
+            ${{ runner.temp }}/precheck-eof-main-build.log
+            ${{ runner.temp }}/precheck-eof-pre-commit.log
           retention-days: 7
           if-no-files-found: warn
-          path: |
-            ${{ runner.temp }}/changed-gate.log
-            ${{ runner.temp }}/pre-commit.log
-            ${{ runner.temp }}/precheck-regression.log
