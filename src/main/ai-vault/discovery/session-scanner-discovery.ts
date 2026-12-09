@@ -31,6 +31,10 @@ import {
   observeSessionFile,
   type SessionFileObservation
 } from './session-file-observation'
+import {
+  claudeProjectDirectoryIssueSink,
+  claudeProjectDirectoryNames
+} from '../scanners/claude/claude-project-directories'
 
 const NATIVE_DISCOVERY_CONCURRENCY = 4
 const NATIVE_DISCOVERY_BATCH_SIZE = 16
@@ -287,10 +291,20 @@ export async function forEachSessionFile(
     return
   }
 
+  const projectDirs =
+    agent === 'claude' && depth === 0
+      ? await claudeProjectDirectoryNames(
+          dirPath,
+          entries,
+          (name) => options.directoryPredicate?.(name, depth) ?? true,
+          claudeProjectDirectoryIssueSink(issues, options.strictErrors),
+          options.signal
+        )
+      : null
   for (const entry of entries) {
     options.signal?.throwIfAborted()
     const fullPath = join(dirPath, entry.name)
-    if (entry.isDirectory()) {
+    if (projectDirs?.has(entry.name) ?? entry.isDirectory()) {
       if (options.directoryPredicate?.(entry.name, depth) ?? true) {
         await forEachSessionFile(fullPath, agent, issues, options, onFile, depth + 1)
       }

@@ -23,6 +23,7 @@ import { parseJsonObject } from '../parsing/session-json-object'
 import { scanIssueTextFromError } from '../parsing/session-scan-issues'
 import { isMissingTranscriptPathError } from '../discovery/session-path-absence'
 import { noteAiVaultScanFileFound } from '../scan-lifecycle/ai-vault-scan-progress'
+import { claudeProjectDirectoryNames } from '../scanners/claude/claude-project-directories'
 
 // Limit representative probing when a bucket contains transcripts without cwd records.
 const REPRESENTATIVE_CWD_LINE_LIMIT = 200
@@ -123,6 +124,16 @@ export async function listProjectDirs(
     return []
   }
   // Case-folded: Windows cwds differ in case, and each bucket's cwd is still checked afterwards.
+  if (layout.agent === 'claude') {
+    const names = await claudeProjectDirectoryNames(
+      rootDir,
+      entries,
+      (name) => layout.isDirInScope(name.toLowerCase(), scopeProjectPrefixes),
+      (path, error) => recordRefusal(issues, path, error, layout.agent),
+      signal
+    )
+    return [...names].map((name) => join(rootDir, name))
+  }
   return entries
     .filter(
       (entry) =>
