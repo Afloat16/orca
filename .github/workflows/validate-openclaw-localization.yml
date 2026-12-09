@@ -25,13 +25,13 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: [{"case":"before","source":"584b43931612a047f86628f5993c57fbb7baa067","tree":"96d3f1575c61c4695716b31f0ebb56f247a7e5df"},{"case":"fixed","source":"ca934f580de09f98bbd5fc1dd243fe66487a1411","tree":"ae39e73f06b8eaee75bbd961bbeba7bcc1fb7826"}]
+        include: [{"case":"fixed","source":"7aab32b56554f285b210f7bdc770958a689190a9","tree":"75bfadaa812170f0d5d0753a1bfa9734f5c0eb99"}]
     env:
       ORCA_BACKGROUND_LAUNCH: '1'
       SOURCE_SHA: ${{ matrix.source }}
       SOURCE_TREE: ${{ matrix.tree }}
       BASE_SHA: 584b43931612a047f86628f5993c57fbb7baa067
-      EXPECTED_FILES: '["src/main/automations/external-managers/external-manager-discovery.ts","src/main/automations/external-managers/external-manager-local-command.ts","src/renderer/src/components/automations/external/ExternalAutomationManagers.tsx","src/renderer/src/components/automations/external/external-automation-error-copy.ts","src/renderer/src/components/automations/external/external-automation-source-availability.ts","src/renderer/src/components/automations/external/use-external-automation-actions.ts","src/renderer/src/i18n/locales/en.json","src/shared/automations/external/external-automation-failure-copy.ts"]'
+      EXPECTED_FILES: '["src/main/automations/external-managers/external-manager-discovery.ts","src/main/automations/external-managers/external-manager-local-command.ts","src/renderer/src/components/automations/external/ExternalAutomationManagers.tsx","src/renderer/src/components/automations/external/external-automation-error-copy.ts","src/renderer/src/components/automations/external/external-automation-source-availability.ts","src/renderer/src/components/automations/external/use-external-automation-actions.ts","src/renderer/src/i18n/en-runtime-required.json","src/renderer/src/i18n/locales/en.json","src/shared/automations/external/external-automation-failure-copy.ts"]'
     steps:
       - name: Checkout exact source
         uses: actions/checkout@v6
