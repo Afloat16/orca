@@ -55,9 +55,6 @@ jobs:
           node-version: '24'
           cache-pnpm-store: 'false'
           persist-native-cache: 'false'
-      - name: Install frozen mobile dependencies
-        if: matrix.case == 'fixed'
-        uses: ./.github/actions/install-mobile-dependencies
       - name: Install validation-only real manager scenario
         run: |
           mkdir -p "$RUNNER_TEMP/systemd-refusal-validation"
@@ -594,6 +591,9 @@ jobs:
                   report = json.loads(installed.stdout)
                   assert report['installed'] is True and report['name'] == spec['name'], report
                   assert unit_path.read_text() == spec['content'], 'actual installer must use the current template'
+                  wants_directory = unit_dir / 'default.target.wants'
+                  if wants_directory.exists() and wants_directory not in created_directories:
+                      created_directories.append(wants_directory)
               old = state(spec['name'])
               if legacy:
                   assert '77' in old['RestartPreventExitStatus'].split(), old
@@ -674,7 +674,8 @@ jobs:
               ctl('show-environment')
               user_call([node, '--version'])
               assert not ctl('list-units', '--all', 'orca-serve*', '--no-legend').stdout.strip()
-              assert not ctl('list-unit-files', 'orca-serve*', '--no-legend').stdout.strip()
+              installed_units = ctl('list-unit-files', '--no-legend').stdout.splitlines()
+              assert not any(line.split()[0].startswith('orca-serve') for line in installed_units if line.split())
               for directory in (home / '.config', home / '.config/systemd', unit_dir):
                   if not directory.exists():
                       directory.mkdir()
@@ -778,7 +779,7 @@ jobs:
           finally:
               if created:
                   os.chmod(unit_dir, initial_unit_mode) if unit_dir.exists() else None
-                  for trace in home.glob('systemctl-*.log'):
+                  for trace in [path for path in owned_paths if path.name.startswith('systemctl-') and path.suffix == '.log' and path.exists()]:
                       print(json.dumps({'commandTrace': trace.name, 'text': trace.read_text(errors='replace')}), flush=True)
                   for name in services:
                       try:
@@ -786,7 +787,7 @@ jobs:
                           path = home / (name + '.log')
                           if path.exists():
                               print(json.dumps({'unit': name, 'serviceLog': path.read_text(errors='replace')}), flush=True)
-                          ctl('stop', name, want=None)
+                          ctl('disable', '--now', name, want=None)
                       except Exception as error:
                           print(json.dumps({'cleanupUnit': name, 'error': str(error)}), flush=True)
                   for path in reversed(owned_paths):
@@ -808,6 +809,9 @@ jobs:
           SYSTEMD_EXPECT: ${{ matrix.case }}
         run: |
           timeout 300 sudo python3 "$RUNNER_TEMP/systemd-refusal-validation/systemd-service-verify.py" --build "$RUNNER_TEMP/systemd-refusal-build" --fault-library "$RUNNER_TEMP/systemd-refusal-validation/fault.so" --expect "$SYSTEMD_EXPECT" --dependencies "$GITHUB_WORKSPACE/node_modules" --node "$(command -v node)" --access-group "$(id -gn)" --service-user "$(id -un)" | tee "$RUNNER_TEMP/systemd-production-proof.log"
+      - name: Install frozen mobile dependencies
+        if: matrix.case == 'fixed'
+        uses: ./.github/actions/install-mobile-dependencies
       - name: Run required changed-code gate
         if: matrix.case == 'fixed'
         run: |
