@@ -135,7 +135,7 @@ async function main() {
     assert.equal(authorization.size, 3)
     await record('Cloud mapped list includes body and copy prompt', [states[0]], () => listIssues('assigned', 2, states[0].id, true))
     await record('Data Center mapped list includes body and copy prompt', [states[1]], () => listIssues('assigned', 2, states[1].id, true))
-    await record('Mixed-site search retains each mapping and the default metadata-only result', states, () => searchIssues('project = REVIEW', 5, 'all', undefined, true))
+    await record('Mixed-site search retains each mapping and the default metadata-only result', states, () => searchIssues('project = REVIEW', 5, 'all'))
     await record('Unconfigured Cloud list keeps the exact metadata-only fields', [states[2]], () => listIssues('assigned', 2, states[2].id, true))
     const reset = await client.configureSiteDescriptionField(states[1].id, 'description')
     assert.equal(reset.id, states[1].id)
@@ -147,6 +147,7 @@ async function main() {
       'Data Center mapped list includes body and copy prompt',
       'Mixed-site search retains each mapping and the default metadata-only result'
     ] : []
+    console.log(JSON.stringify({ profileIsolated: true, reports, receipts: [...captures.entries()].map(([name, capture]) => ({ name, ...capture })) }, null, 2))
     assert.deepEqual(reports.filter(report => !report.passed).map(report => report.name), expectedFailures)
     assert.equal(reports.length, 5)
     for (const name of expectedFailures) {
@@ -168,7 +169,6 @@ async function main() {
       }
     }
     assert(requests.every(request => !/\/issue\//.test(request.path)), 'No request may hydrate individual issue details')
-    console.log(JSON.stringify({ profileIsolated: true, reports, receipts: [...captures.entries()].map(([name, capture]) => ({ name, ...capture })) }, null, 2))
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()))
     os.homedir = originalHomedir
