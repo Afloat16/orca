@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: [{"case":"fixed","source":"9ec4891e41f76d2b8296f3557bb39d2c809446c9","tree":"cefd91227e927f6bb0a83f4dcfe5fd5a0f7244cd"}]
+        include: [{"case":"fixed","source":"8a09b071a0dadbf91d409c19adb998bd459d46d9","tree":"bf3a85171370977614e8da1bf6f5873a41c5540a"}]
     env:
       ORCA_BACKGROUND_LAUNCH: '1'
       SOURCE_SHA: ${{ matrix.source }}
