@@ -66,7 +66,7 @@ jobs:
           git show "$PR_BASE_SHA:$source" > "$source"
           set +e
           timeout 900 pnpm test "$regression" --maxWorkers=2 \
-            --reporter=json --outputFile="$RUNNER_TEMP/precheck-eof-old.json" \
+            --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/precheck-eof-old.json" \
             > "$RUNNER_TEMP/precheck-eof-old.log" 2>&1
           status=$?
           set -e
@@ -89,7 +89,9 @@ jobs:
           assert.match(failed[0].fullName, /gives a precheck that reads stdin to EOF an empty input stream/)
           const failure = failed[0].failureMessages.join('\n')
           assert.match(failure, /timedOut/)
-          assert.match(failure, /true/)
+          const diagnostic = readFileSync(join(process.env.RUNNER_TEMP, 'precheck-eof-old.log'), 'utf8').replace(/\x1b\[[0-9;]*m/g, '')
+          assert.match(diagnostic, /timedOut[^\r\n]*true/)
+          assert.match(diagnostic, /Precheck timed out after 2s/)
           console.log('The unmocked EOF regression fails with the original stdin pipe')
           JS
           git diff --exit-code
@@ -97,7 +99,7 @@ jobs:
       - name: Verify real EOF handling and the existing precheck regressions
         run: |
           timeout 900 pnpm test src/main/automations/dispatch/precheck-runner.test.ts src/main/automations/dispatch/precheck-runner-stdin-eof.live-shell.test.ts --maxWorkers=2 \
-            --reporter=json --outputFile="$RUNNER_TEMP/precheck-eof-new.json" \
+            --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/precheck-eof-new.json" \
             | tee "$RUNNER_TEMP/precheck-eof-new.log"
           node --input-type=module <<'JS'
           import assert from 'node:assert/strict'
