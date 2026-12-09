@@ -154,12 +154,15 @@ async function edit(element: HTMLInputElement | HTMLTextAreaElement, value: stri
   element.dispatchEvent(new Event('input', { bubbles: true }))
   await paint()
 }
-async function ready() {
-  await until(() => active?.model.jiraCreateFields.length > 0 && !active.model.jiraCreateFieldsLoading, 'create metadata')
+async function ready(frame: HTMLElement) {
+  await until(() => active?.model.newJiraIssueOpen &&
+    active.model.jiraCreateFields.length > 0 && !active.model.jiraCreateFieldsLoading &&
+    !!frame.querySelector('textarea') &&
+    [...frame.querySelectorAll('button')].some(button => button.textContent?.trim() === 'Create issue'), 'open dialog and create metadata')
 }
 
 async function verifyStandard(frame: HTMLElement, requiredMapped: boolean) {
-  await ready()
+  await ready(frame)
   let { body, create, standard } = controls(frame)
   check((body.getAttribute('aria-required') === 'true') === requiredMapped, 'Mapped body required state differs from metadata')
   if (!fixed) {
@@ -176,20 +179,20 @@ async function verifyStandard(frame: HTMLElement, requiredMapped: boolean) {
   check(controls(frame).create.disabled, 'Clearing required standard description must disable creation')
   await edit(standard, standardText)
   controls(frame).create.click()
-  await until(() => submitted.length === 1 && !active.model.newJiraIssueSubmitting, 'real creation hook submission')
+  await until(() => submitted.length === 1 && !active.model.newJiraIssueSubmitting && !active.model.newJiraIssueOpen, 'real creation hook submission')
   check(submitted[0].siteId === project.siteId, 'Submission must use target project site')
   check(submitted[0].description === bodyText, 'Body must remain separate from standard description')
   check(submitted[0].customFields?.description === standardText, 'Submission lost required standard description')
   check(!Object.hasOwn(submitted[0].customFields, mapped), 'Mapped body must not be submitted twice')
   toast.dismiss()
   active.reopen()
-  await ready()
+  await ready(frame)
   await edit(controls(frame).standard!, standardText)
   check(!controls(frame).create.disabled, 'Restored visual proof must show a valid filled form')
 }
 
 async function verifySingleBody(frame: HTMLElement, defaultMapping: boolean) {
-  await ready()
+  await ready(frame)
   let { body, create, standard } = controls(frame)
   check(!standard && !create.disabled, 'Single body form must keep one editor and remain creatable')
   check((body.getAttribute('aria-required') === 'true') === !defaultMapping, 'Existing default or mapped body semantics must be retained')
@@ -197,18 +200,18 @@ async function verifySingleBody(frame: HTMLElement, defaultMapping: boolean) {
   check(controls(frame).create.disabled === !defaultMapping, 'Empty body must preserve the existing default or mapped requirement')
   await edit(body, bodyText)
   controls(frame).create.click()
-  await until(() => submitted.length === 1 && !active.model.newJiraIssueSubmitting, 'single body submission')
+  await until(() => submitted.length === 1 && !active.model.newJiraIssueSubmitting && !active.model.newJiraIssueOpen, 'single body submission')
   check(submitted[0].description === bodyText, 'Single body submission changed the body')
   check(!submitted[0].customFields || !Object.hasOwn(submitted[0].customFields, 'description'), 'Screen without separate standard field must not invent a custom description value')
   check(active.model.newJiraIssueTargetProject.siteId === project.siteId, 'All-sites project routing changed')
   toast.dismiss()
   active.reopen()
-  await ready()
+  await ready(frame)
   check(!controls(frame).create.disabled, `${defaultMapping ? 'Default' : 'Mapped-only'} body control changed`)
 }
 
 async function verifyMappingChanges(frame: HTMLElement) {
-  await ready()
+  await ready(frame)
   const initialRequests = requests.length
   const initialTypes = issueTypeRequests
   const originalInput = frame.querySelector<HTMLInputElement>('input[placeholder="Enter Issue details"]')
@@ -234,7 +237,7 @@ async function verifyMappingChanges(frame: HTMLElement) {
   await until(() => requests.length === initialRequests + 2, 'optional mapping refresh')
   check(requests.at(-1)!.mapping === optional, 'Optional mapped fields must trigger metadata reload too')
   requests.at(-1)!.resolve()
-  await ready()
+  await ready(frame)
   check(active.model.jiraCreateFields.find(field => field.isDescription)?.key === optional, 'Newest mapped metadata was not adopted')
   requests.at(-2)!.resolve()
   await paint()

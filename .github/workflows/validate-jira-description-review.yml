@@ -1,6 +1,4 @@
-# Original required gate and real hook for this immutable source:
-# https://github.com/Afloat16/orca/actions/runs/48222820032
-name: Verify Jira description review proof
+name: Verify Jira description review
 on:
   push:
     branches: [validate/jira-description-review-20261209]
@@ -24,8 +22,8 @@ jobs:
             source: 2b51c44760326b3b625534ec40f978a0c6d7fe7f
             tree: 2f6338195baef21a407fdf7291fe37dd1475b030
           - mode: after
-            source: 07cc3d9699a263a7d1c17d7e5c128c23331ad5ad
-            tree: 12fcc184e6a4beb7e03b5de46dc9c90931e36665
+            source: 45fdabcbe48cdc3950fc86b4b27f234a09068eeb
+            tree: 51e234d8d846124d65122154eb851e2d21ec4eb7
     env:
       ORCA_BACKGROUND_LAUNCH: '1'
       SOURCE_SHA: ${{ matrix.source }}
@@ -61,7 +59,28 @@ jobs:
           node-version: '24'
           cache-pnpm-store: 'false'
           persist-native-cache: 'false'
-      - name: Load isolated review drivers
+      - name: Install frozen mobile dependencies
+        if: matrix.mode == 'after'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Run original required changed-code gate
+        if: matrix.mode == 'after'
+        run: |
+          timeout 1200 pnpm check:changed --base="$BASE_SHA" --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/jira-review-changed-gate.log"
+      - name: Execute the unmodified real pre-commit hook
+        if: matrix.mode == 'after'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "$HUSKY" != 0
+          git config user.name Afloat16
+          git config user.email 132809511+Afloat16@users.noreply.github.com
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: verify Jira description review hook" | tee "$RUNNER_TEMP/jira-review-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Load isolated review drivers after the production gate
         run: |
           git fetch --depth=1 origin "$GITHUB_SHA"
           git show "$GITHUB_SHA:.github/validation/jira-description-review-host.ts" > .jira-description-review-host.ts
@@ -124,4 +143,6 @@ jobs:
             ${{ runner.temp }}/jira-review-visual/
             ${{ runner.temp }}/jira-review-fixtures.json
             ${{ runner.temp }}/jira-review-host-proof.json
+            ${{ runner.temp }}/jira-review-changed-gate.log
+            ${{ runner.temp }}/jira-review-pre-commit.log
             src/renderer/src/components/task-page/jira/creation/JiraDescriptionReview.metadata.json

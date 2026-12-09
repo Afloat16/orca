@@ -174,7 +174,6 @@ export function useTaskPageJiraCreationProjects(model: TaskPageJiraCreationState
     filteredNewJiraIssueProjects: typeof filteredNewJiraIssueProjects
     newJiraIssueTargetProject: typeof newJiraIssueTargetProject
     newJiraIssueTargetProjectSelectionKey: typeof newJiraIssueTargetProjectSelectionKey
-    newJiraIssueDescriptionField: typeof newJiraIssueDescriptionField
     newJiraIssueTargetType: typeof newJiraIssueTargetType
     visibleJiraCreateFields: typeof visibleJiraCreateFields
     hasMissingJiraCreateField: typeof hasMissingJiraCreateField
@@ -187,7 +186,6 @@ export function useTaskPageJiraCreationProjects(model: TaskPageJiraCreationState
   nextModel.filteredNewJiraIssueProjects = filteredNewJiraIssueProjects
   nextModel.newJiraIssueTargetProject = newJiraIssueTargetProject
   nextModel.newJiraIssueTargetProjectSelectionKey = newJiraIssueTargetProjectSelectionKey
-  nextModel.newJiraIssueDescriptionField = newJiraIssueDescriptionField
   nextModel.newJiraIssueTargetType = newJiraIssueTargetType
   nextModel.visibleJiraCreateFields = visibleJiraCreateFields
   nextModel.hasMissingJiraCreateField = hasMissingJiraCreateField
@@ -195,7 +193,11 @@ export function useTaskPageJiraCreationProjects(model: TaskPageJiraCreationState
     handleNewJiraIssueProjectComboboxOpenChange
   nextModel.handleNewJiraIssueProjectSelect = handleNewJiraIssueProjectSelect
   nextModel.handleNewJiraIssueProjectTriggerKeyDown = handleNewJiraIssueProjectTriggerKeyDown
-  return Object.assign(nextModel, { newJiraIssueAssignee, setNewJiraIssueAssignee })
+  return Object.assign(nextModel, {
+    newJiraIssueAssignee,
+    setNewJiraIssueAssignee,
+    newJiraIssueDescriptionField
+  })
 }
 
 export type TaskPageJiraCreationProjectsModel = ReturnType<typeof useTaskPageJiraCreationProjects>
