@@ -67,6 +67,7 @@ export async function buildSubmoduleInnerDiff(
   let modifiedIsBinary = false
   let tooLarge = false
   let modifiedDeleted = false
+  let readFailed = false
   let modifiedUtf8DiskSignature: GitBlobReadResult['utf8DiskSignature']
   try {
     const left = await readGitBlobAtOidPath(
@@ -88,9 +89,16 @@ export async function buildSubmoduleInnerDiff(
     modifiedContent = right.content
     modifiedIsBinary = right.isBinary
     tooLarge = left.tooLarge === true || right.tooLarge === true
+    readFailed = left.failed === true || right.failed === true
     modifiedDeleted = !right.exists && !right.failed
     modifiedUtf8DiskSignature = right.utf8DiskSignature
-  } catch {}
+  } catch {
+    readFailed = true
+  }
+  if (readFailed) {
+    options.signal?.throwIfAborted()
+    throw new Error(`Git could not read ${innerPath} for comparison.`)
+  }
   const result = buildDiffResult(
     originalContent,
     modifiedContent,
