@@ -268,7 +268,14 @@ async function verifyStaleSite(frame: HTMLElement, kind: 'changed' | 'default' |
   await until(() => submitted.length === 1 && !active.model.newJiraIssueSubmitting && !active.model.newJiraIssueOpen, 'stale-site real creation hook submission')
   const packet = submitted[0]
   check(packet.description === bodyText && packet.siteId === project.siteId, 'Body or target site changed')
-  check(packet.customFields?.[mapped] === (fixed ? 'Independent required details' : undefined), 'Actual submission must reflect whether the independent required field was available')
+  const expectedIndependent = {
+    type: 'doc', version: 1,
+    content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Independent required details' }] }]
+  }
+  check(fixed
+    ? JSON.stringify(packet.customFields?.[mapped]) === JSON.stringify(expectedIndependent)
+    : !Object.hasOwn(packet.customFields ?? {}, mapped),
+  `Actual submission must carry the complete independent-field ADF or omit the unavailable field: ${JSON.stringify(packet.customFields?.[mapped])}`)
   check(packet.customFields?.description === (kind === 'default' && fixed ? undefined : standardText), 'Standard description submission does not match the effective mapping')
   check(!packet.customFields || !Object.hasOwn(packet.customFields, optional), 'The current mapped body must not also be sent as a custom value')
   toast.dismiss()
