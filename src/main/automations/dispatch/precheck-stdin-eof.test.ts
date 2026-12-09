@@ -20,5 +20,11 @@ it('gives a precheck that reads stdin to EOF an empty input stream', async () =>
       precheck: { command, timeoutSeconds: 2 },
       target: { type: 'local', cwd: process.cwd() }
     })
-  ).resolves.toMatchObject({ exitCode: 0, timedOut: false, stdout: 'eof\n', stderr: '', error: null })
+  ).resolves.toMatchObject({
+    exitCode: 0,
+    timedOut: false,
+    stdout: 'eof\n',
+    stderr: '',
+    error: null
+  })
 })

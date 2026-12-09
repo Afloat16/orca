@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: [{"slug":"precheck-stdin-eof","source":"c4885027969332f7233652990587c31c4166b654","tree":"63125b721ba629a34c4744e3abbcafee7aaa030f","base":"7eb24d9380e1a667215f8c5fab9e183d210d394b","files":["src/main/automations/dispatch/precheck-runner.test.ts","src/main/automations/dispatch/precheck-stdin-eof.test.ts"]}]
+        include: [{"slug":"precheck-stdin-eof","source":"beeec3aa1ed44d6571fecf67a72b82a4f5f3a9a2","tree":"9ec969117b035ced3d799c868c47d2b58ccef6b6","base":"7eb24d9380e1a667215f8c5fab9e183d210d394b","files":["src/main/automations/dispatch/precheck-runner.test.ts","src/main/automations/dispatch/precheck-stdin-eof.test.ts"]}]
     env:
       ORCA_BACKGROUND_LAUNCH: '1'
       SOURCE_SHA: ${{ matrix.source }}
