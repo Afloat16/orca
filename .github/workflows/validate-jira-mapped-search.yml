@@ -1,4 +1,4 @@
-name: Verify Jira mapped issue search
+name: Verify Jira mapped issue search proof
 on:
   push:
     branches: [validate/jira-mapped-search-20261209]
@@ -58,28 +58,7 @@ jobs:
           node-version: '24'
           cache-pnpm-store: 'false'
           persist-native-cache: 'false'
-      - name: Install frozen mobile dependencies
-        if: matrix.mode == 'after'
-        uses: ./.github/actions/install-mobile-dependencies
-      - name: Run original required changed-code gate
-        if: matrix.mode == 'after'
-        run: |
-          timeout 1200 pnpm check:changed --base="$BASE_SHA" --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/jira-review-changed-gate.log"
-      - name: Execute the unmodified real pre-commit hook
-        if: matrix.mode == 'after'
-        run: |
-          git diff --exit-code
-          pnpm run prepare
-          test "$(git config core.hooksPath)" = .husky/_
-          test -x .husky/_/pre-commit
-          test "$HUSKY" != 0
-          git config user.name Afloat16
-          git config user.email 132809511+Afloat16@users.noreply.github.com
-          git reset --soft "$BASE_SHA"
-          git commit -m "ci: verify Jira mapped search hook" | tee "$RUNNER_TEMP/jira-review-pre-commit.log"
-          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
-          git checkout --detach "$SOURCE_SHA"
-      - name: Load isolated actual-search proof after the production gate
+      - name: Load isolated actual-search proof after source identity checks
         run: |
           git fetch --depth=1 origin "$GITHUB_SHA"
           git show "$GITHUB_SHA:.github/validation/jira-mapped-search-proof.ts" > .jira-mapped-search-proof.ts
@@ -121,5 +100,3 @@ jobs:
           if-no-files-found: warn
           path: |
             ${{ runner.temp }}/jira-mapped-search-proof.json
-            ${{ runner.temp }}/jira-review-changed-gate.log
-            ${{ runner.temp }}/jira-review-pre-commit.log

@@ -125,12 +125,12 @@ async function main() {
     }
   }
   try {
+    for (const state of states) await store.saveToken(state.id, `isolated-${state.id}-token`)
     await store.writeSiteFile({ version: 1, activeSiteId: states[0].id, selectedSiteId: states[0].id, sites: states.map(state => ({
       id: state.id, siteUrl: origin, email: state.authType === 'cloud' ? `${state.id}@example.invalid` : '',
       displayName: state.id, accountId: state.id, authType: state.authType,
       ...(state.mapping ? { descriptionField: state.mapping } : {})
     })) })
-    for (const state of states) await store.saveToken(state.id, `isolated-${state.id}-token`)
     for (const entry of await client.getClients('all')) authorization.set(entry.authorization, states.find(state => state.id === entry.site.id)!)
     assert.equal(authorization.size, 3)
     await record('Cloud mapped list includes body and copy prompt', [states[0]], () => listIssues('assigned', 2, states[0].id, true))
