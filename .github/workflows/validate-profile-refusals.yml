@@ -1,15 +1,15 @@
-name: Validate profile refusal follow-up
+name: Validate installed systemd refusal policy
 
 on:
   push:
-    branches: [validate/profile-refusals-60997-20261209]
+    branches: [validate/profile-systemd-60997-20261209]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: validate-profile-shmmap-${{ github.ref }}
+  group: validate-profile-systemd-${{ github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -25,13 +25,13 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: [{"case":"before","source":"af93ddaf07dff57542bc5f6c799ecdd5b58a9ce0","tree":"e859b70736d1030b44a0ee408b3f061e90e14980"},{"case":"fixed","source":"5df5b019ba1bfcfa586a4700a954b151bc32dbf0","tree":"36125de0c8fa22dabbbdd2c3a75f035aedf760ec"}]
+        include: [{"case":"fixed","source":"9ec4891e41f76d2b8296f3557bb39d2c809446c9","tree":"cefd91227e927f6bb0a83f4dcfe5fd5a0f7244cd"}]
     env:
       ORCA_BACKGROUND_LAUNCH: '1'
       SOURCE_SHA: ${{ matrix.source }}
       SOURCE_TREE: ${{ matrix.tree }}
-      BASE_SHA: af93ddaf07dff57542bc5f6c799ecdd5b58a9ce0
-      EXPECTED_FILES: '["src/cli/runtime/launch.ts","src/cli/runtime/serve/supervision/serve-supervised-service.ts","src/cli/runtime/serve/startup/serve-electron-preflight.ts","src/cli/runtime/serve/startup/serve-orcad-launch.ts","src/shared/remote-runtime/serve-supervisor/orcad-local-serve-selection.ts","src/main/orcad/orcad-local-serve-selection-entry.ts","src/main/orcad/serve-startup/orcad-local-serve-selection.ts","src/cli/specs/serve.ts","src/main/persistence/profile-state/database/profile-state-database-errors.ts"]'
+      BASE_SHA: 5df5b019ba1bfcfa586a4700a954b151bc32dbf0
+      EXPECTED_FILES: '["src/cli/runtime/launch.ts","src/cli/runtime/serve/supervision/serve-service-unit.ts","src/cli/runtime/serve/supervision/serve-systemd-restart-policy.ts"]'
     steps:
       - name: Checkout exact source
         uses: actions/checkout@v6
@@ -55,6 +55,9 @@ jobs:
           node-version: '24'
           cache-pnpm-store: 'false'
           persist-native-cache: 'false'
+      - name: Check formatting of the exact candidate
+        run: |
+          pnpm exec oxfmt --check src/cli/runtime/launch.ts src/cli/runtime/serve/supervision/serve-service-unit.ts src/cli/runtime/serve/supervision/serve-systemd-restart-policy.ts
       - name: Install frozen mobile dependencies
         if: matrix.case == 'fixed'
         uses: ./.github/actions/install-mobile-dependencies
@@ -73,7 +76,7 @@ jobs:
           git config user.name Afloat
           git config user.email ShuffleMonkey@163.com
           git reset --soft "$BASE_SHA"
-          git commit -m "ci: verify profile shared-memory contribution hook" | tee "$RUNNER_TEMP/shmmap-pre-commit.log"
+          git commit -m "ci: verify installed systemd refusal policy hook" | tee "$RUNNER_TEMP/shmmap-pre-commit.log"
           test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
           test "$(git rev-parse HEAD^)" = "$BASE_SHA"
           git checkout --detach "$SOURCE_SHA"
@@ -132,6 +135,7 @@ jobs:
           import { superviseServeService } from '../../orca-daemon/src/cli/runtime/serve/supervision/serve-supervised-service'
           import { readServeSupervisorBrake } from '../../orca-daemon/src/cli/runtime/serve/supervision/serve-supervisor-brake'
           import { join } from 'node:path'
+          import { renderServeService } from '../../orca-daemon/src/cli/runtime/serve/supervision/serve-service-unit'
           import { existsSync, mkdirSync } from 'node:fs'
           import { resolveLocalServeRuntime } from '../../orca-daemon/src/cli/runtime/serve/startup/serve-orcad-launch'
           import {
@@ -172,7 +176,19 @@ jobs:
             }
           }
           
-          if (action === 'seed') {
+          if (action === 'render-unit') {
+            const homeDir = process.env.ORCA_VALIDATION_UNIT_HOME
+            assert(homeDir)
+            const platform = process.env.ORCA_VALIDATION_UNIT_PLATFORM === 'darwin' ? 'darwin' : 'linux'
+            console.log(JSON.stringify(renderServeService({
+              platform,
+              homeDir,
+              command: process.execPath,
+              userDataPath: root,
+              defaultUserDataPath: join(homeDir, '.config', 'orca'),
+              path: '/usr/bin:/bin'
+            })))
+          } else if (action === 'seed') {
             mkdirSync(root, { recursive: true })
             const opened = openProfileStateDatabase(options.databaseFile, options.profileId)
             try {
@@ -293,6 +309,7 @@ jobs:
           SHMMAP_VALIDATION_1
           cat > "$RUNNER_TEMP/sqlite-shmmap-validation/sqlite-shmmap-cli.ts" <<'SHMMAP_VALIDATION_2'
           import { serveOrcaApp } from '../../orca-daemon/src/cli/runtime/launch'
+          process.env.ORCA_VALIDATION_SYSTEMD_CLIENT_PID = String(process.pid)
           
           try {
             process.exitCode = await serveOrcaApp({
@@ -559,15 +576,287 @@ jobs:
           finally:
               shutil.rmtree(root)
           SHMMAP_VALIDATION_4
-      - name: Build real profile, worker and CLI entry points
+      - name: Install isolated service-manager fixture
+        run: |
+          cat > "$RUNNER_TEMP/sqlite-shmmap-validation/systemd-unit-proof.py" <<'SYSTEMD_UNIT_PROOF'
+          #!/usr/bin/env python3
+          """Real serve/SQLite process proof; only the service-manager boundary is a fixture.
+          
+          Never invokes a real systemctl, changes a live cgroup, or starts a desktop/service.
+          The caller supplies bundled production entry points and the SHMMAP fault library.
+          """
+          import argparse
+          import json
+          import os
+          from pathlib import Path
+          import shutil
+          import stat
+          import subprocess
+          import sys
+          import tempfile
+          
+          
+          BOUNDARY = r'''
+          import json, os, sys
+          from pathlib import Path
+          p = Path(os.environ['ORCA_VALIDATION_SYSTEMD_STATE'])
+          s = json.loads(p.read_text())
+          args = sys.argv[1:]
+          s['calls'].append(args)
+          def save():
+              pending = p.with_suffix('.pending')
+              pending.write_text(json.dumps(s))
+              pending.replace(p)
+          def reject(message):
+              s.setdefault('unexpected', []).append(message)
+              save()
+              print(message, file=sys.stderr)
+              sys.exit(95)
+          show = ['--user', 'show', s['unit_name'],
+                  '--property=MainPID,FragmentPath,ControlGroup,RestartPreventExitStatus']
+          if args == show:
+              client = os.environ.get('ORCA_VALIDATION_SYSTEMD_CLIENT_PID', '')
+              if not client.isdigit() or int(client) <= 0:
+                  reject('fixture client did not identify its actual PID')
+              s['last_client_pid'] = int(client)
+              s['live_main_pid'] = int(client) if s['pid_mode'] == 'client' else s['main_pid']
+              save()
+              print('MainPID=' + str(s['live_main_pid']))
+              print('FragmentPath=' + s['fragment_path'])
+              print('ControlGroup=' + s['control_group'])
+              print('RestartPreventExitStatus=' + ' '.join(s['live_statuses']))
+          elif args == ['--user', 'daemon-reload']:
+              if s['reload_failures']:
+                  s['reload_failures'] -= 1
+                  save()
+                  print('fixture injected daemon-reload failure', file=sys.stderr)
+                  sys.exit(1)
+              statuses = []
+              for file in [s['unit_path'], *s['dropins']]:
+                  section = ''
+                  for raw in Path(file).read_text().splitlines():
+                      line = raw.strip()
+                      if line.startswith(('#', ';')) or not line:
+                          continue
+                      if line.startswith('[') and line.endswith(']'):
+                          section = line
+                          continue
+                      key, equal, value = line.partition('=')
+                      if section == '[Service]' and equal and key.strip() == 'RestartPreventExitStatus':
+                          values = value.split()
+                          statuses = list(dict.fromkeys([*statuses, *values])) if values else []
+              s['live_statuses'] = statuses
+              save()
+          else:
+              reject('unexpected service-manager call: ' + repr(args))
+          '''
+          
+          POLICY = '\n[Service]\nRestartPreventExitStatus=78\n'
+          FAILURE = 'the existing manager restart policy still applies'
+          
+          
+          def require(condition, message):
+              if not condition:
+                  raise AssertionError(message)
+          
+          
+          def real_cgroup():
+              candidates = []
+              for line in Path('/proc/self/cgroup').read_text().splitlines():
+                  fields = line.split(':', 2)
+                  if len(fields) == 3 and ((fields[0] == '0' and fields[1] == '')
+                                          or 'name=systemd' in fields[1].split(',')):
+                      if fields[2].startswith('/') and fields[2] != '/':
+                          candidates.append(fields[2])
+              require(candidates, 'legacy proof requires a real, non-root systemd/v2 runner cgroup')
+              return candidates[0]
+          
+          
+          def main():
+              parser = argparse.ArgumentParser(description=__doc__)
+              parser.add_argument('--build', required=True)
+              parser.add_argument('--fault-library', required=True)
+              parser.add_argument('--dependencies', required=True)
+              parser.add_argument('--expect', choices=['before', 'fixed'], required=True)
+              args = parser.parse_args()
+              build, fault = Path(args.build).resolve(), Path(args.fault_library).resolve()
+              node = shutil.which('node')
+              require(node is not None, 'Node is required')
+              for file in [build / 'cli.mjs', build / 'proof.mjs', fault]:
+                  require(file.is_file(), f'missing supplied proof artifact: {file}')
+              with tempfile.TemporaryDirectory(prefix='orca-systemd-proof-') as temporary:
+                  root = Path(temporary)
+                  home = root / 'home=fixture'
+                  home.mkdir()
+                  bin_dir = root / 'bin'
+                  bin_dir.mkdir()
+                  manager = bin_dir / 'systemctl'
+                  manager.write_text('#!' + sys.executable + '\n' + BOUNDARY)
+                  manager.chmod(0o755)
+                  state_path = root / 'manager.json'
+                  env = {k: v for k, v in os.environ.items()
+                         if not k.startswith('ORCA_') and k not in ('INVOCATION_ID', 'LD_PRELOAD')}
+                  env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / '.config'),
+                             PATH=str(bin_dir) + os.pathsep + env.get('PATH', ''),
+                             NODE_PATH=str(Path(args.dependencies).resolve()),
+                             ORCA_BACKGROUND_LAUNCH='1', ORCA_APP_EXECUTABLE=node,
+                             ORCA_SERVE_SUPERVISOR_APP_ROOT=str(build / 'app'),
+                             ORCA_VALIDATION_UNIT_HOME=str(home), ORCA_VALIDATION_UNIT_PLATFORM='linux',
+                             ORCA_VALIDATION_SYSTEMD_STATE=str(state_path))
+          
+                  def invoke(entry, arguments, extra=None):
+                      return subprocess.run([node, str(build / entry), *arguments],
+                                            env={**env, **(extra or {})}, text=True,
+                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
+          
+                  profiles = [home / '.config' / 'orca', home / 'separate=profile']
+                  specs = []
+                  for profile in profiles:
+                      seeded = invoke('proof.mjs', ['seed', str(profile)])
+                      require(seeded.returncode == 0, f'seed failed: {seeded.stderr}')
+                      rendered = invoke('proof.mjs', ['render-unit', str(profile)])
+                      require(rendered.returncode == 0, f'render failed: {rendered.stderr}')
+                      spec = json.loads(rendered.stdout)
+                      require(spec['manager'] == 'systemd', 'rendered wrong manager')
+                      specs.append(spec)
+                  require(specs[0]['name'] == 'orca-serve.service', 'default profile identity changed')
+                  require(specs[1]['name'] != specs[0]['name'], 'custom profile needs its own unit')
+                  for spec in specs:
+                      require(('RestartPreventExitStatus=78\n' in spec['content'])
+                              == (args.expect == 'fixed'), 'new-unit template contract failed')
+          
+                  def state():
+                      value = json.loads(state_path.read_text())
+                      require(not value.get('unexpected'), f"unexpected manager access: {value}")
+                      return value
+          
+                  def prepare(index=0, *, disk=None, live=None, pid=None, group='', fragment=None,
+                              failures=0, reset_dropin=False):
+                      spec = specs[index]
+                      unit = Path(spec['unitPath'])
+                      unit.parent.mkdir(parents=True, exist_ok=True)
+                      original = disk if disk is not None else spec['content'].replace('RestartPreventExitStatus=78\n', '')
+                      original = original.replace('--no-pairing', '--no-pairing --port 17766 --bind 127.0.0.1 --refuse-public')
+                      original = original.replace('Restart=on-failure\n', 'Restart=on-failure\nRestartPreventExitStatus=75 178\n')
+                      unit.write_text(original)
+                      unit.chmod(0o640)
+                      dropin = Path(str(unit) + '.d') / 'custom.conf'
+                      dropin.parent.mkdir(exist_ok=True)
+                      custom = '[Service]\nEnvironment="FIXTURE_CUSTOM=keep exact"\n'
+                      if reset_dropin:
+                          custom += 'RestartPreventExitStatus=\n'
+                      dropin.write_text(custom)
+                      state_path.write_text(json.dumps(dict(
+                          unit_name=spec['name'], unit_path=str(unit), fragment_path=fragment or str(unit),
+                          pid_mode='client' if pid is None else 'literal', main_pid=pid,
+                          control_group=group, live_statuses=live if live is not None else ['75', '178'], reload_failures=failures,
+                          dropins=[str(dropin)], calls=[])))
+                      return index, unit, original, dropin, custom
+          
+                  count = 0
+          
+                  def run(case, *, supervised=True, failure=False):
+                      nonlocal count
+                      index, unit, original, dropin, custom = case
+                      profile = str(profiles[index])
+                      result = invoke('cli.mjs', ['--json', *(['--supervise'] if supervised else [])],
+                                      dict(ORCA_USER_DATA_PATH=profile, LD_PRELOAD=str(fault),
+                                           ORCA_VALIDATION_SHMMAP_ROOT=profile, INVOCATION_ID='1' * 32))
+                      require(result.returncode == 78, f'serve exit {result.returncode}: {result.stderr}')
+                      envelope = json.loads(result.stdout)
+                      require(envelope['id'] == 'local' and envelope['ok'] is False, 'wrong JSON envelope')
+                      require(envelope['_meta'] == {'runtimeId': None}, 'wrong runtime metadata')
+                      error = envelope['error']
+                      require(error['code'] == 'runtime_serve_configuration', 'wrong configuration error')
+                      require(error['data'] == {'userDataPath': profile}, 'wrong refusal profile')
+                      require('SQLITE_IOERR_SHMMAP' in error['message'], 'SQLite fault was not exercised')
+                      require((FAILURE in result.stderr) == failure, f'wrong policy diagnostic: {result.stderr}')
+                      require(unit.read_text().startswith(original), 'migration overwrote unit options')
+                      require(stat.S_IMODE(unit.stat().st_mode) == 0o640, 'migration changed file mode')
+                      require(dropin.read_text() == custom, 'migration changed custom drop-in')
+                      count += 1
+                      return state()
+          
+                  def reloads(current):
+                      return current['calls'].count(['--user', 'daemon-reload'])
+          
+                  case = prepare()
+                  current = run(case)
+                  if args.expect == 'before':
+                      require(not current['calls'] and case[1].read_text() == case[2], 'baseline unexpectedly migrated')
+                      require('78' not in current['live_statuses'], 'baseline unexpectedly protected')
+                      print(json.dumps(dict(baselineRejectsTemplate=True,
+                                            baselineRejectsInstalledUnitMigration=True, realServeExit=78)))
+                      return
+                  require(reloads(current) == 1 and '78' in current['live_statuses'], 'default unit did not migrate')
+                  require({'75', '178', '78'}.issubset(current['live_statuses']), 'migration lost existing exit statuses')
+                  case = prepare(1)
+                  current = run(case)
+                  require(reloads(current) == 1 and '78' in current['live_statuses'], 'hashed unit did not migrate')
+                  before = case[1].read_bytes()
+                  current = run(case)
+                  require(reloads(current) == 1 and case[1].read_bytes() == before, 'loaded policy was not idempotent')
+                  case = prepare(disk=specs[0]['content'])
+                  require(reloads(run(case)) == 1, 'disk-only policy did not reload')
+                  case = prepare(1, failures=1)
+                  current = run(case, failure=True)
+                  require('78' not in current['live_statuses'], 'failed reload changed loaded policy')
+                  pending = case[1].read_bytes()
+                  current = run(case)
+                  require(reloads(current) == 2 and '78' in current['live_statuses'], 'reload retry failed')
+                  require(case[1].read_bytes() == pending, 'reload retry appended twice')
+                  case = prepare(reset_dropin=True)
+                  current = run(case, failure=True)
+                  require(reloads(current) == 1 and '78' not in current['live_statuses'], 'drop-in reset was ignored')
+                  actual_group = real_cgroup()
+                  case = prepare(pid=os.getpid(), group=actual_group)
+                  current = run(case)
+                  require(reloads(current) == 1 and '78' in current['live_statuses'], 'legacy child was not migrated')
+                  require(current['live_main_pid'] != current['last_client_pid'], 'legacy test used the CLI MainPID')
+                  dead_pid = int(Path('/proc/sys/kernel/pid_max').read_text()) + 1
+                  negatives = [dict(pid=os.getpid(), group=actual_group + '/other'),
+                               dict(pid=os.getpid(), group=''), dict(pid=os.getpid(), group='/'),
+                               dict(pid=0, group=actual_group), dict(pid=dead_pid, group=actual_group),
+                               dict(fragment=str(home / 'foreign.service'))]
+                  for parameters in negatives:
+                      case = prepare(**parameters)
+                      current = run(case)
+                      require(reloads(current) == 0 and case[1].read_text() == case[2], 'foreign/unproven unit was modified')
+                  case = prepare()
+                  current = run(case, supervised=False)
+                  require(not current['calls'] and case[1].read_text() == case[2], 'direct serve modified a service')
+                  print(json.dumps(dict(systemdUnitProof='passed', realServeProcesses=count,
+                                        sqliteFault='SQLITE_IOERR_SHMMAP', serviceManager='fixture boundary',
+                                        legacyControlGroup=actual_group, allServeExitCodes=78)))
+          
+          
+          if __name__ == '__main__':
+              main()
+          SYSTEMD_UNIT_PROOF
+      - name: Prove the old unit policy and missing installed-unit migration
         run: |
           cc -shared -fPIC -Wall -Wextra -Werror -o "$RUNNER_TEMP/sqlite-shmmap-validation/fault.so" "$RUNNER_TEMP/sqlite-shmmap-validation/sqlite-shmmap-fault.c" -ldl
+          launch=src/cli/runtime/launch.ts
+          unit=src/cli/runtime/serve/supervision/serve-service-unit.ts
+          trap 'git restore --source "$SOURCE_SHA" --worktree "$launch" "$unit"' EXIT
+          git show "$BASE_SHA:$launch" > "$launch"
+          git show "$BASE_SHA:$unit" > "$unit"
+          node "$RUNNER_TEMP/sqlite-shmmap-validation/sqlite-shmmap-build.mjs" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/systemd-before-build"
+          git restore --source "$SOURCE_SHA" --worktree "$launch" "$unit"
+          trap - EXIT
+          python3 "$RUNNER_TEMP/sqlite-shmmap-validation/systemd-unit-proof.py" --build "$RUNNER_TEMP/systemd-before-build" --fault-library "$RUNNER_TEMP/sqlite-shmmap-validation/fault.so" --dependencies "$GITHUB_WORKSPACE/node_modules" --expect before | tee "$RUNNER_TEMP/systemd-before-proof.log"
+          git diff --exit-code
+      - name: Build real profile, worker and CLI entry points
+        run: |
           node "$RUNNER_TEMP/sqlite-shmmap-validation/sqlite-shmmap-build.mjs" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/sqlite-shmmap-build"
       - name: Verify actual SQLite failure and startup paths
         env:
           SHMMAP_EXPECT: ${{ matrix.case }}
         run: |
           python3 "$RUNNER_TEMP/sqlite-shmmap-validation/sqlite-shmmap-verify.py" --build "$RUNNER_TEMP/sqlite-shmmap-build" --fault-library "$RUNNER_TEMP/sqlite-shmmap-validation/fault.so" --expect "$SHMMAP_EXPECT" --dependencies "$GITHUB_WORKSPACE/node_modules" | tee "$RUNNER_TEMP/shmmap-production-proof.log"
+      - name: Verify new and existing unit policy through the real serve entry
+        run: |
+          python3 "$RUNNER_TEMP/sqlite-shmmap-validation/systemd-unit-proof.py" --build "$RUNNER_TEMP/sqlite-shmmap-build" --fault-library "$RUNNER_TEMP/sqlite-shmmap-validation/fault.so" --dependencies "$GITHUB_WORKSPACE/node_modules" --expect fixed | tee "$RUNNER_TEMP/systemd-fixed-proof.log"
       - name: Verify contribution source remains unchanged
         if: always()
         run: |
@@ -579,9 +868,11 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: profile-shmmap-${{ matrix.case }}-${{ matrix.source }}
+          name: profile-systemd-${{ matrix.source }}
           if-no-files-found: error
           path: |
             ${{ runner.temp }}/shmmap-production-proof.log
             ${{ runner.temp }}/shmmap-full-gate.log
             ${{ runner.temp }}/shmmap-pre-commit.log
+            ${{ runner.temp }}/systemd-before-proof.log
+            ${{ runner.temp }}/systemd-fixed-proof.log
