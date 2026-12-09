@@ -75,9 +75,12 @@ async function main() {
   const siteId = 'review-site'
   const metadata: Record<string, unknown> = {}
   const reports: { name: string; passed: boolean; error?: string }[] = []
+  const postReceipts = new Map<string, typeof requests>()
   async function record(name: string, run: () => Promise<void>) {
+    const firstRequest = requests.length
     try { await run(); reports.push({ name, passed: true }) }
     catch (error) { reports.push({ name, passed: false, error: error instanceof Error ? error.message : String(error) }) }
+    postReceipts.set(name, requests.slice(firstRequest).filter(request => request.method === 'POST'))
   }
   async function prepare(authType: 'cloud' | 'server', mapping: string, hasStandard: boolean, customRequired: boolean, key: string) {
     scenario = {
@@ -90,7 +93,7 @@ async function main() {
     }] })
     await client.configureSiteDescriptionField(siteId, mapping)
     const fields = await listCreateFields('10001', '1', siteId, true)
-    assert.equal(fields.find(field => field.isDescription)?.key, mapping)
+    assert.equal(fields.find(field => field.isDescription)?.key, mapping === 'description' ? undefined : mapping)
     metadata[key] = fields
     return fields
   }
@@ -146,7 +149,7 @@ async function main() {
     })
     for (const [mapping, key] of [['description', 'mappingDefault'], [mapped, 'mappingRequired'], [optional, 'mappingOptional']]) {
       scenario = { authType: 'cloud', mapping, standard: true, fields: [standard(false), custom(mapped, true), custom(optional, false)] }
-      await store.writeSiteFile({ version: 1, activeSiteId: siteId, selectedSiteId: siteId, sites: [{ id: siteId, siteUrl: origin, email: 'review@example.invalid', displayName: 'Review fixture', accountId: 'review', authType: 'cloud', descriptionField: mapping }] })
+      await store.writeSiteFile({ version: 1, activeSiteId: siteId, selectedSiteId: siteId, sites: [{ id: siteId, siteUrl: origin, email: 'review@example.invalid', displayName: 'Review fixture', accountId: 'review', authType: 'cloud', descriptionField: mapping === 'description' ? undefined : mapping }] })
       metadata[key] = await listCreateFields('10001', '1', siteId, true)
     }
     assert.deepEqual(await markdownToAdf(body), adf(body))
@@ -157,6 +160,14 @@ async function main() {
       : []
     assert.deepEqual(reports.filter(report => !report.passed).map(report => report.name), expectedFailures)
     assert.equal(reports.length, 8)
+    for (const name of expectedFailures) {
+      const posts = postReceipts.get(name)!
+      assert.equal(posts.length, 1, 'Counterexample must reach one actual Jira mutation')
+      assert.equal(posts[0].path, '/rest/api/3/issue')
+      assert.equal(posts[0].fields!.description, standardBody)
+      assert.deepEqual(posts[0].fields![mapped], adf(body))
+    }
+    console.log(JSON.stringify({ counterexampleMutationReceipts: expectedFailures.map(name => ({ name, requests: postReceipts.get(name) })) }, null, 2))
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()))
     os.homedir = originalHomedir

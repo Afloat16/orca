@@ -192,9 +192,9 @@ async function verifySingleBody(frame: HTMLElement, defaultMapping: boolean) {
   await ready()
   let { body, create, standard } = controls(frame)
   check(!standard && !create.disabled, 'Single body form must keep one editor and remain creatable')
-  check(body.getAttribute('aria-required') === 'true', 'Required body semantics must be retained')
+  check((body.getAttribute('aria-required') === 'true') === !defaultMapping, 'Existing default or mapped body semantics must be retained')
   await edit(body, '')
-  check(controls(frame).create.disabled, 'Empty required body must disable creation')
+  check(controls(frame).create.disabled === !defaultMapping, 'Empty body must preserve the existing default or mapped requirement')
   await edit(body, bodyText)
   controls(frame).create.click()
   await until(() => submitted.length === 1 && !active.model.newJiraIssueSubmitting, 'single body submission')
@@ -224,7 +224,7 @@ async function verifyMappingChanges(frame: HTMLElement) {
   if (!fixed) {
     check(requests.length === initialRequests, 'Expected preceding source to retain its original create-field metadata')
     check(active.model.newJiraIssueCustomFieldValues[mapped] === 'Existing custom value', 'Expected stale custom value to remain on preceding source')
-    check(active.model.jiraCreateFields.find(field => field.isDescription)?.key === 'description', 'Expected preceding metadata to remain on standard description')
+    check(active.model.jiraCreateFields.every(field => !field.isDescription), 'Expected preceding metadata to retain the unmarked default description')
     return
   }
   await until(() => requests.length === initialRequests + 1, 'required mapping refresh')
