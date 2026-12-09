@@ -1,0 +1,146 @@
+name: Verify settings return subpage identity
+on:
+  push:
+    branches: [validate/settings-return-identity-61608-20261209]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    name: ${{ matrix.mode }} settings return identity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - mode: before
+            source: 0f4de6a90b7fa16ac1360454a6e5b35a8aac1533
+            tree: a9d5c032a40e5f2f32df4198ead5577d0c0caadf
+          - mode: after
+            source: 998cb7871e5b38feed6b4d58fef84e41e69e1ff2
+            tree: 641b8c2cc0249010c5d7a022ebdb5714daa738be
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: ${{ matrix.source }}
+      SOURCE_TREE: ${{ matrix.tree }}
+      BASE_SHA: 7118f0dff65cfd268c51f72a890705f16c23afd3
+      PREVIOUS_SHA: 0f4de6a90b7fa16ac1360454a6e5b35a8aac1533
+      SETTINGS_IDENTITY_MODE: ${{ matrix.mode }}
+      VITE_SETTINGS_IDENTITY_MODE: ${{ matrix.mode }}
+      EXPECTED_FILES: '["src/renderer/src/components/settings/Settings.tsx","src/renderer/src/components/settings/host-scope/use-settings-host-navigation.ts","src/renderer/src/components/settings/page/SettingsReturnPosition.fixture.tsx","src/renderer/src/components/settings/page/settings-visit-memory.ts","src/renderer/src/components/settings/page/use-settings-return-position.ts","src/renderer/src/components/settings/page/use-settings-store-model.ts","src/renderer/src/components/settings/page/use-settings-visit-state.ts"]'
+    steps:
+      - name: Checkout exact production source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.source }}
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Verify immutable production source and PR scope
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git diff --exit-code
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          const paths = base => execFileSync('git', ['diff', '--name-only', base, 'HEAD'], { encoding: 'utf8' }).trim().split('\n').filter(Boolean).sort()
+          assert.deepEqual(paths(process.env.BASE_SHA), JSON.parse(process.env.EXPECTED_FILES).sort())
+          if (process.env.SETTINGS_IDENTITY_MODE === 'after') {
+            assert.equal(execFileSync('git', ['rev-parse', 'HEAD^'], { encoding: 'utf8' }).trim(), process.env.PREVIOUS_SHA)
+            assert.deepEqual(paths(process.env.PREVIOUS_SHA), ['src/renderer/src/components/settings/page/use-settings-return-position.ts'])
+          }
+          JS
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: matrix.mode == 'after'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Run original changed-code gate over full PR
+        if: matrix.mode == 'after'
+        run: |
+          timeout 1200 pnpm check:changed --base="$BASE_SHA" --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/settings-return-changed-gate.log"
+      - name: Execute the unmodified real pre-commit hook
+        if: matrix.mode == 'after'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "$HUSKY" != 0
+          git config user.name Afloat
+          git config user.email ShuffleMonkey@163.com
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: verify settings return identity hook" | tee "$RUNNER_TEMP/settings-return-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Load isolated actual-component fixture
+        run: |
+          git fetch --depth=1 origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:.github/validation/SettingsReturnIdentityReview.fixture.tsx" > src/renderer/src/components/settings/page/SettingsReturnIdentityReview.fixture.tsx
+      - name: Prepare headless fixture browser
+        run: |
+          if browser_path="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"; then
+            echo "ORCA_FIXTURES_BROWSER=$browser_path" >> "$GITHUB_ENV"
+            "$browser_path" --version
+          else
+            pnpm exec playwright install chromium-headless-shell
+          fi
+      - name: Exercise actual MCP pages and return hook in both themes
+        run: |
+          timeout 360 pnpm fixtures:shot settings/page/SettingsReturnIdentityReview --theme both --out "$RUNNER_TEMP/settings-return-visual" --json | tee "$RUNNER_TEMP/settings-return-fixtures.json"
+          python3 - <<'PY'
+          import base64, json, os, pathlib
+          root = pathlib.Path(os.environ['RUNNER_TEMP'])
+          text = (root / 'settings-return-fixtures.json').read_text()
+          records = [json.loads(line) for line in text.splitlines() if line.startswith('{')]
+          payload = records[-1]
+          results = payload['results']
+          assert len(results) == 14, results
+          assert all(not item.get('error') and not item.get('pageErrors') for item in results), results
+          cases = {'removedServer', 'renamedServer', 'serverChanged', 'serverHostChanged', 'generalChanged', 'projectChanged', 'listReturn'}
+          assert {(item['id'].split(':')[-1], item['theme']) for item in results} == {(case, theme) for case in cases for theme in ('light', 'dark')}
+          files = sorted((root / 'settings-return-visual').glob('*.png'))
+          assert len(files) == 14, [p.name for p in files]
+          print(json.dumps({'source': os.environ['SOURCE_SHA'], 'mode': os.environ['SETTINGS_IDENTITY_MODE'], 'actualFixtureCaptures': len(results), 'scenarios': sorted(cases), 'counterfactual': 'before records the known 180px stale restoration; after requires 0px on changed subpages; both preserve 180px on renamed server and ordinary list'}))
+          chosen = [p for p in files if ('removedServer' in p.name or 'renamedServer' in p.name) and '.light.' in p.name]
+          if len(chosen) != 2:
+              chosen = [p for p in files if 'removedServer' in p.name or 'renamedServer' in p.name][:2]
+          assert len(chosen) == 2
+          for path in chosen:
+              encoded = base64.b64encode(path.read_bytes()).decode()
+              print('SCREENSHOT_BEGIN ' + path.name)
+              for offset in range(0, len(encoded), 2048):
+                  print(encoded[offset:offset+2048])
+              print('SCREENSHOT_END ' + path.name)
+          PY
+      - name: Stop fixture server and verify unchanged source
+        if: always()
+        run: |
+          pnpm fixtures:shot --stop || true
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload exact-source review evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: settings-return-identity-${{ matrix.mode }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/settings-return-visual/
+            ${{ runner.temp }}/settings-return-fixtures.json
+            ${{ runner.temp }}/settings-return-changed-gate.log
+            ${{ runner.temp }}/settings-return-pre-commit.log
