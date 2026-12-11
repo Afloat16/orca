@@ -87,6 +87,8 @@ export async function copyLocalFileNoFollow(
     if (
       !openedStat.isFile() ||
       (typeof beforeOpenStat.size === 'number' && openedStat.size !== beforeOpenStat.size) ||
+      openedStat.mtimeMs !== beforeOpenStat.mtimeMs ||
+      openedStat.ctimeMs !== beforeOpenStat.ctimeMs ||
       (typeof beforeOpenStat.ino === 'number' &&
         beforeOpenStat.ino !== 0 &&
         openedStat.ino !== 0 &&
@@ -102,7 +104,18 @@ export async function copyLocalFileNoFollow(
     // Keep the source's execute bits, but stay owner-writable like files the user creates in Orca.
     destinationHandle = await open(dstPath, 'wx', (openedStat.mode | 0o200) & 0o777)
     destinationCreated = true
-    await pipeline(sourceHandle.createReadStream(), destinationHandle.createWriteStream())
+    await pipeline(
+      sourceHandle.createReadStream({ autoClose: false }),
+      destinationHandle.createWriteStream()
+    )
+    const copiedStat = await sourceHandle.stat()
+    if (
+      copiedStat.size !== openedStat.size ||
+      copiedStat.mtimeMs !== openedStat.mtimeMs ||
+      copiedStat.ctimeMs !== openedStat.ctimeMs
+    ) {
+      throw new Error(`File changed during import: '${basename(srcPath)}'`)
+    }
   } catch (error) {
     if (destinationCreated) {
       await unlink(dstPath).catch(() => {})
