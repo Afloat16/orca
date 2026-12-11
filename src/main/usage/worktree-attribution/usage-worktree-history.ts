@@ -72,7 +72,7 @@ export class UsageWorktreeHistory implements UsageWorktreeSource {
       }
       for (const [worktreeId, name] of this.displayNames) {
         if (saved.get(worktreeId) !== name) {
-          this.writeNow()
+          void this.writeNow()
           break
         }
       }
@@ -106,12 +106,15 @@ export class UsageWorktreeHistory implements UsageWorktreeSource {
   async flush(): Promise<void> {
     this.clearPersistTimer()
     await this.loaded
+    // Settle any background failure before deciding whether an unsaved snapshot remains.
+    await this.writer.flush()
     while (this.dirty) {
       this.dirty = false
-      this.writeNow()
-      await this.writer.flush()
+      if (!(await this.writeNow())) {
+        // Keep it dirty for a later flush without spinning while the disk is unavailable.
+        return
+      }
     }
-    await this.writer.flush()
   }
 
   dispose(): void {
@@ -157,18 +160,24 @@ export class UsageWorktreeHistory implements UsageWorktreeSource {
         return
       }
       this.dirty = false
-      this.writeNow()
+      void this.writeNow()
     })
   }
 
-  private writeNow(): void {
+  private async writeNow(): Promise<boolean> {
     if (!this.writable) {
-      return
+      return true
     }
     // Serialized when the write runs, so writes queued behind a slow disk hold no snapshot.
-    void this.writer
-      .write(() => JSON.stringify({ schemaVersion: 1, worktrees: [...this.displayNames] }))
-      .catch(() => {})
+    try {
+      await this.writer.write(() =>
+        JSON.stringify({ schemaVersion: 1, worktrees: [...this.displayNames] })
+      )
+      return true
+    } catch {
+      this.dirty = true
+      return false
+    }
   }
 }
 
