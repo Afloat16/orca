@@ -118,6 +118,9 @@ export async function getProcessedDatabaseInfo(
     path: dbPath,
     mtimeMs: dbStat.mtimeMs,
     size: dbStat.size,
+    ctimeMs: dbStat.ctimeMs,
+    dev: dbStat.dev,
+    ino: dbStat.ino,
     walMtimeMs: wal?.mtimeMs ?? null,
     walSize: wal?.size ?? null
   }

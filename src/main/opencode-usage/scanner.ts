@@ -153,6 +153,9 @@ export async function scanOpenCodeUsageDatabases(
       previous &&
       previous.mtimeMs === databaseInfo.mtimeMs &&
       previous.size === databaseInfo.size &&
+      previous.ctimeMs === databaseInfo.ctimeMs &&
+      previous.dev === databaseInfo.dev &&
+      previous.ino === databaseInfo.ino &&
       previous.walMtimeMs === databaseInfo.walMtimeMs &&
       previous.walSize === databaseInfo.walSize &&
       Array.isArray(previous.ownedSessionIds) &&

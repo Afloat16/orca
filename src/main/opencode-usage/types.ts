@@ -2,6 +2,10 @@ export type OpenCodeUsageProcessedDatabase = {
   path: string
   mtimeMs: number
   size: number
+  /** Absent on older caches, which must be scanned once to record the file generation. */
+  ctimeMs?: number
+  dev?: number
+  ino?: number
   /** Null when the -wal is missing or empty; absent on caches written before WAL tracking. */
   walMtimeMs?: number | null
   walSize?: number | null
