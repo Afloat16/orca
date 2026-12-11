@@ -1,5 +1,6 @@
 // Markdown -> Telegram HTML converter, phone-friendly table cards, and balanced 4,096-char chunker.
 import { readFencedCodeBlock, replaceInlineCodeSpans } from './telegram-markdown-code'
+import { replaceTelegramMarkdownLinks } from './telegram-markdown-links'
 
 export const TELEGRAM_MAX_MESSAGE_CHARS = 4096
 export const TELEGRAM_MAX_CAPTION_CHARS = 1024
@@ -24,7 +25,7 @@ function formatInlineMarkdown(raw: string): string {
     return `\uE000CODE${idx}\uE001`
   })
   const linkPlaceholders: string[] = []
-  text = text.replace(/\[([^\]]+)\]\(([^)\s\uE000]+)\)/g, (_m, label: string, url: string) => {
+  text = replaceTelegramMarkdownLinks(text, (label, url) => {
     if (!SAFE_LINK_PROTOCOL.test(url)) {
       return `${label} (${url})`
     }

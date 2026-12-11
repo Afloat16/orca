@@ -10,6 +10,23 @@ import {
 } from './telegram-format'
 
 describe('telegram-format', () => {
+  it('keeps balanced and escaped parentheses in outbound link destinations', () => {
+    const markdown = [
+      '[function](https://en.wikipedia.org/wiki/Function_(mathematics)).',
+      '[nested](https://example.com/a_(b_(c))?x=1&y=2)',
+      String.raw`[escaped](https://example.com/a\(b\))`,
+      '[incomplete](https://example.com/a_(b)'
+    ].join('\n')
+    expect(markdownToTelegramHtml(markdown)).toBe(
+      [
+        '<a href="https://en.wikipedia.org/wiki/Function_(mathematics)">function</a>.',
+        '<a href="https://example.com/a_(b_(c))?x=1&amp;y=2">nested</a>',
+        '<a href="https://example.com/a(b)">escaped</a>',
+        '[incomplete](https://example.com/a_(b)'
+      ].join('\n')
+    )
+  })
+
   it('escapes HTML, formats inline markdown, rejects unsafe URL schemes, and converts tables into phone cards', () => {
     expect(escapeTelegramHtml('<script>&"test"</script>')).toBe(
       '&lt;script&gt;&amp;"test"&lt;/script&gt;'
