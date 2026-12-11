@@ -1,5 +1,11 @@
 import { mainSessionFetch } from '../../network/main-session-fetch'
 import {
+  makeConnectionPage,
+  type LinearConnectionPage,
+  type RawConnection
+} from './linear-connection-page'
+export type { LinearConnectionPage } from './linear-connection-page'
+import {
   AuthenticationLinearError,
   LinearError,
   isAuthFailurePayload,
@@ -23,17 +29,6 @@ export type LinearRawResponse<Data> = {
   extensions?: Record<string, unknown>
   headers: Headers
   status: number
-}
-
-export type LinearConnectionPage<TNode> = {
-  nodes: TNode[]
-  pageInfo: { hasNextPage: boolean; endCursor?: string | null }
-  fetchNext: () => Promise<LinearConnectionPage<TNode>>
-}
-
-type RawConnection<TNode> = {
-  nodes: TNode[]
-  pageInfo: { hasNextPage: boolean; endCursor?: string | null }
 }
 
 export type LinearViewerNode = {
@@ -171,26 +166,6 @@ export class LinearGraphQLClient {
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: GraphQL response matches caller's selected document shape.
     return response.data as Data
   }
-}
-
-function makeConnectionPage<TNode>(
-  initial: RawConnection<TNode>,
-  loadNext: (after: string) => Promise<RawConnection<TNode>>
-): LinearConnectionPage<TNode> {
-  const page: LinearConnectionPage<TNode> = {
-    nodes: [...initial.nodes],
-    pageInfo: { ...initial.pageInfo },
-    async fetchNext() {
-      if (!page.pageInfo.hasNextPage || !page.pageInfo.endCursor) {
-        return page
-      }
-      const next = await loadNext(page.pageInfo.endCursor)
-      page.nodes.push(...next.nodes)
-      page.pageInfo = { ...next.pageInfo }
-      return page
-    }
-  }
-  return page
 }
 
 const VIEWER_QUERY = `query Viewer { viewer { id displayName name email avatarUrl organization { id name urlKey } } }`
