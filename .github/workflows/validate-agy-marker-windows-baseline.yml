@@ -1,0 +1,83 @@
+name: Compare existing Windows marker control
+on:
+  push:
+    branches: [validate/agy-home-marker-windows-66998-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  compare:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: 9442a383a3774faf00b75addd68e4c32a73a73cb
+      SOURCE_TREE: 796fa06a84ce713a413393e23157ef7c64aada69
+      BASE_SHA: b124fe5d3be91e12c08f4813e26b7978b8f69be8
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Select exact production source
+        run: |
+          git checkout --detach "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git merge-base --is-ancestor "$BASE_SHA" "$SOURCE_SHA"
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Record the untouched upstream suite on Windows
+        run: |
+          trap 'git checkout --detach "$SOURCE_SHA"' EXIT
+          git checkout --detach "$BASE_SHA"
+          set +e
+          pnpm test src/main/antigravity/agy-unified-session.test.ts src/main/antigravity/native-macos-credentials.test.ts src/main/antigravity/antigravity-chat-route.test.ts --maxWorkers=2 --reporter=json --outputFile="$RUNNER_TEMP/agy-marker-windows-original.json" 2>&1 | tee "$RUNNER_TEMP/agy-marker-windows-original.log"
+          suite_exit=${PIPESTATUS[0]}
+          set -e
+          test "$suite_exit" -eq 1
+          node -e 'const fs=require("node:fs");const r=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+"/agy-marker-windows-original.json","utf8"));const f=r.testResults.flatMap(x=>x.assertionResults).filter(x=>x.status==="failed");if(r.numFailedTests!==1||r.numPassedTests!==21||f.length!==1||!f[0].fullName.includes("writes the flag as a regular empty file")||!f[0].failureMessages.some(x=>x.includes("expected false to be true")))throw Error(JSON.stringify(r));console.log("Untouched Windows baseline: 21 pass; the original symlink control fails before this change.")'
+      - name: Compare the unchanged Windows failure with the patch
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          set +e
+          pnpm test src/main/antigravity/agy-unified-session.test.ts src/main/antigravity/native-macos-credentials.test.ts src/main/antigravity/antigravity-chat-route.test.ts --maxWorkers=2 --reporter=json --outputFile="$RUNNER_TEMP/agy-marker-windows-patched.json" 2>&1 | tee "$RUNNER_TEMP/agy-marker-windows-patched.log"
+          suite_exit=${PIPESTATUS[0]}
+          set -e
+          test "$suite_exit" -eq 1
+          node -e 'const fs=require("node:fs");const r=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+"/agy-marker-windows-patched.json","utf8"));const f=r.testResults.flatMap(x=>x.assertionResults).filter(x=>x.status==="failed");const home=r.testResults.flatMap(x=>x.assertionResults).find(x=>x.fullName.includes("session flag in the Gemini home"));if(r.numFailedTests!==1||r.numPassedTests!==22||f.length!==1||!f[0].fullName.includes("writes the flag as a regular empty file")||!f[0].failureMessages.some(x=>x.includes("expected false to be true"))||home?.status!=="passed")throw Error(JSON.stringify(r));console.log("Patched Windows comparison: the same original control fails; all 22 other tests pass, including the new regression.")'
+      - name: Prove the new regression still distinguishes the source change
+        run: |
+          trap 'git restore --source="$SOURCE_SHA" --staged --worktree -- src/main/antigravity/agy-unified-session.ts src/main/antigravity/agy-credential-presence.ts' EXIT
+          git restore --source="$BASE_SHA" --staged --worktree -- src/main/antigravity/agy-unified-session.ts src/main/antigravity/agy-credential-presence.ts
+          set +e
+          pnpm test src/main/antigravity/agy-unified-session.test.ts --maxWorkers=2 --reporter=json --outputFile="$RUNNER_TEMP/agy-marker-windows-regression.json" 2>&1 | tee "$RUNNER_TEMP/agy-marker-windows-regression.log"
+          suite_exit=${PIPESTATUS[0]}
+          set -e
+          test "$suite_exit" -eq 1
+          node -e 'const fs=require("node:fs");const r=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+"/agy-marker-windows-regression.json","utf8"));const f=r.testResults.flatMap(x=>x.assertionResults).filter(x=>x.status==="failed");if(r.numFailedTests!==2||r.numPassedTests!==9||f.length!==2||!f.some(x=>x.fullName.includes("writes the flag as a regular empty file"))||!f.some(x=>x.fullName.includes("session flag in the Gemini home")&&x.failureMessages.some(m=>m.includes("inactive"))))throw Error(JSON.stringify(r));console.log("Windows source reversion: only the new home-marker regression adds a failure to the original symlink-control failure.")'
+      - name: Verify unchanged production source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload baseline comparison evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: agy-marker-windows-baseline-comparison
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/agy-marker-windows-*.log
+            ${{ runner.temp }}/agy-marker-windows-*.json
