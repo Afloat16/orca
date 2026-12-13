@@ -1,0 +1,58 @@
+name: Check actual ACP relay process cleanup
+on:
+  push:
+    branches: [validate/opencode-acp-close-67232-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: 02d1935d3584bfd2096a9b5d5bab9310b4d0c83d
+      SOURCE_TREE: 0faa69ecf5d8d8faca796c21ec668c603e6f3e45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select unchanged production source
+        run: |
+          cp config/diagnostics/opencode-idle-close.review-probe.test.ts "$RUNNER_TEMP/opencode-idle-close.review-probe.test.ts"
+          git checkout --detach "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Exercise real ACP close and owned process trees
+        run: |
+          probe=src/main/daemon/provider-relay/testing/opencode-idle-close.review-probe.test.ts
+          cp "$RUNNER_TEMP/opencode-idle-close.review-probe.test.ts" "$probe"
+          trap 'rm -f "$probe"' EXIT
+          pnpm test "$probe" src/main/daemon/provider-relay/testing/provider-relay-group-closed.integration.test.ts --maxWorkers=2 --reporter=json --outputFile="$RUNNER_TEMP/actual-acp-close.json"
+          rm "$probe"
+          trap - EXIT
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+      - name: Upload diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: actual-acp-close-${{ matrix.os }}
+          path: ${{ runner.temp }}/actual-acp-close.json
+          if-no-files-found: warn
