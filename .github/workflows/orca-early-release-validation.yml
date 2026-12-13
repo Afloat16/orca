@@ -1,0 +1,105 @@
+name: Verify early idle release preserves new work
+on:
+  push:
+    branches: [validate/early-idle-release-63991-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: 86df90234c031ffc137b272f1dbf1c4a8403955a
+      SOURCE_TREE: eaba97c6190283265079e40f166144dacdee3cb9
+      BASE_SHA: b124fe5d3be91e12c08f4813e26b7978b8f69be8
+    steps:
+      - name: Checkout validation branch
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Select exact production source
+        run: |
+          git checkout --detach "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git merge-base --is-ancestor "$BASE_SHA" "$SOURCE_SHA"
+          git diff --exit-code
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Run original changed-code gate
+        if: runner.os == 'Linux'
+        run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/early-release-gate.log"
+      - name: Exercise release, retirement, and actual ACP lifecycle paths
+        run: |
+          pnpm test \
+            src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-idle-provider-wakeup.test.ts \
+            src/main/native-chat/agent-session-wire/recovery/structured-agent-session-outgrown-child.test.ts \
+            src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-account-switch.test.ts \
+            src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-account-hold.test.ts \
+            src/main/native-chat/agent-session-wire/options/structured-agent-session-live-permission.test.ts \
+            src/main/bots/bot-finished-chat-close.test.ts \
+            src/main/acp/session/acp-opencode-reactive-wakeups.test.ts \
+            src/main/acp/session/acp-antigravity-idle-confirmation.test.ts \
+            src/main/acp/session/acp-omp-idle-confirmation.test.ts \
+            --maxWorkers=2 | tee "$RUNNER_TEMP/early-release-lifecycle.log"
+      - name: Execute the unmodified pre-commit hook
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name "Orca validation"
+          git config user.email "validation@example.invalid"
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: validate early idle release work protection" | tee "$RUNNER_TEMP/early-release-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Prove both regressions fail with the original release source
+        run: |
+          ORCA_IDLE_SWEEP=src/main/native-chat/agent-session-wire/termination/structured-agent-session-idle-sweep.ts
+          ORCA_LIFETIME=src/main/native-chat/agent-session-wire/termination/structured-agent-session-conversation-lifetime.ts
+          trap 'git restore --source="$SOURCE_SHA" --staged --worktree -- "$ORCA_IDLE_SWEEP" "$ORCA_LIFETIME"' EXIT
+          git restore --source="$BASE_SHA" --staged --worktree -- "$ORCA_IDLE_SWEEP" "$ORCA_LIFETIME"
+          set +e
+          pnpm test src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-idle-provider-wakeup.test.ts --maxWorkers=2 --reporter=json --outputFile="$RUNNER_TEMP/early-release-baseline.json" 2>&1 | tee "$RUNNER_TEMP/early-release-baseline.log"
+          suite_exit=${PIPESTATUS[0]}
+          set -e
+          test "$suite_exit" -eq 1
+          node -e 'const fs=require("node:fs");const r=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+"/early-release-baseline.json","utf8"));const f=r.testResults.flatMap(x=>x.assertionResults).filter(x=>x.status==="failed");if(r.numTotalTests!==2||r.numFailedTests!==2||f.length!==2||!f.every(x=>x.fullName.includes("during early release")&&x.failureMessages.some(m=>m.includes("expected undefined to be"))))throw Error(JSON.stringify(r));console.log("Baseline: admitted and committed Codex turns are both cut by early release.")'
+      - name: Verify unchanged production source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: early-release-${{ runner.os }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/early-release-*.log
+            ${{ runner.temp }}/early-release-*.json
