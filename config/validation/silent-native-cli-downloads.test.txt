@@ -1,0 +1,111 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, expect, it, vi } from 'vitest'
+
+const fixture = vi.hoisted(() => ({ home: process.cwd(), find: vi.fn() }))
+vi.mock('node:os', async (original) => ({
+  ...(await original<typeof import('node:os')>()),
+  homedir: () => fixture.home
+}))
+vi.mock('./agent-cli-own-install', () => ({ findOwnAgentCli: fixture.find }))
+vi.mock('../native-chat/agent-model-catalog/agent-model-catalog-input-stamp', () => ({
+  agentModelCatalogInputStamp: async () => fixture.home
+}))
+vi.mock('../native-chat/agent-model-catalog/agent-model-catalog-store', () => ({
+  agentModelCatalogStore: { expireLaunchScopes: () => {} }
+}))
+vi.mock('./agent-cli-latest-release', () => ({
+  invalidateAgentCliReleaseCache: () => {},
+  latestAgentCliRelease: async () => '2.0.0'
+}))
+vi.mock('./agent-cli-model-requirements', () => ({
+  readSplitModelsNeedingCliUpdate: async () => ({ reachable: [], channelLagged: [] }),
+  refreshModelRequirementsOnDemand: async () => ({ list: { models: [] }, changed: false })
+}))
+
+import { runAgentCliUpdate } from './agent-cli-update-service'
+import { callAgentCliUpdateRun } from '../../shared/agent-launch/installation/agent-cli-update-runs'
+import type { AgentCliUpdateAgent } from '../../shared/agent-launch/installation/agent-cli-update'
+
+let root = ''
+function alive(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+afterEach(() => {
+  vi.useRealTimers()
+  if (existsSync(join(root, 'ready'))) {
+    const pid = Number(readFileSync(join(root, 'ready'), 'utf8'))
+    if (alive(pid)) process.kill(pid, 'SIGKILL')
+  }
+  if (root) rmSync(root, { recursive: true, force: true })
+})
+
+async function exercise(agent: AgentCliUpdateAgent, minutes: number, release: boolean, npm = false) {
+  root = mkdtempSync(join(tmpdir(), 'orca-silent-updater-'))
+  fixture.home = root
+  writeFileSync(join(root, 'version'), '1.0.0')
+  writeFileSync(join(root, 'version.cjs'), "process.stdout.write(require('node:fs').readFileSync('version', 'utf8'))")
+  // A real portable child writes its version only after its silent download is released.
+  writeFileSync(join(root, 'update'), [
+    "const fs = require('node:fs')",
+    "fs.writeFileSync('ready', String(process.pid))",
+    "const timer = setInterval(() => { if (fs.existsSync('release')) { fs.writeFileSync('version', '2.0.0'); clearInterval(timer) } }, 10)"
+  ].join('\n'))
+  const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined))
+  fixture.find.mockResolvedValue({
+    program: process.execPath,
+    realPath: npm ? join(root, 'node_modules', 'package', 'cli.js') : join(root, `${agent}.exe`),
+    env,
+    command: agent,
+    version: { prefixArgs: [join(root, 'version.cjs')], env }
+  })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  let settled = false
+  const run = callAgentCliUpdateRun(() => runAgentCliUpdate(agent, {}), agent).finally(() => { settled = true })
+  await vi.waitFor(() => expect(existsSync(join(root, 'ready'))).toBe(true))
+  const pid = Number(readFileSync(join(root, 'ready'), 'utf8'))
+  await vi.advanceTimersByTimeAsync(minutes * 60_000)
+  const atRelease = { alive: alive(pid), settled }
+  if (release) writeFileSync(join(root, 'release'), '')
+  await vi.waitFor(() => expect(settled).toBe(true), { timeout: 10_000 })
+  const answer = await run
+  if (answer.late) await answer.late
+  return { atRelease, answer, alive: alive(pid), version: readFileSync(join(root, 'version'), 'utf8') }
+}
+
+it.each(['codex', 'antigravity'] as const)('finishes a silent %s download after thirteen minutes', async (agent) => {
+  const result = await exercise(agent, 13, true)
+  expect(result.atRelease).toEqual({ alive: true, settled: false })
+  expect(result.answer.result).toEqual({ ok: true })
+  expect(result.answer.answered).toBe(true)
+  expect(result.answer.late).toBeNull()
+  expect(result.alive).toBe(false)
+  expect(result.version).toBe('2.0.0')
+})
+
+it('still terminates a genuinely stuck silent downloader at the bounded deadline', async () => {
+  const result = await exercise('codex', 31, false)
+  expect(result.answer.result).toMatchObject({ ok: false })
+  expect(result.answer.result.ok ? '' : result.answer.result.output).toContain('Stopped after 30 minutes without finishing.')
+  expect(result.answer.answered).toBe(true)
+  expect(result.alive).toBe(false)
+  expect(result.version).toBe('1.0.0')
+})
+
+it('retains the prompt watchdog for other native updaters', async () => {
+  const result = await exercise('claude', 4, false)
+  expect(result.answer.result.ok ? '' : result.answer.result.output).toContain('Stopped after 3 minutes without any output.')
+  expect(result.alive).toBe(false)
+})
+
+it('retains the existing silent npm installation allowance', async () => {
+  const result = await exercise('claude', 5, true, true)
+  expect(result.atRelease).toEqual({ alive: true, settled: false })
+  expect(result.answer.result).toEqual({ ok: true })
+})

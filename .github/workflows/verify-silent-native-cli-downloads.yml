@@ -1,0 +1,127 @@
+name: Verify silent native CLI downloads
+on:
+  push:
+    branches: [validate/silent-native-cli-downloads-67117-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: c779660f2573087cf7874923f5a5d9026cb7948d
+      SOURCE_TREE: f2b612aabf85ffb6eb0cb547da81ba78b29b337e
+      BASE_SHA: 088a768705e963c83ff23fbd18704c238f75be2f
+      SMOKE: src/main/agent-cli-update/agent-cli-silent-download.validation.test.ts
+      CLIENT: src/shared/agent-launch/installation/agent-cli-update-runs.ts
+    steps:
+      - name: Checkout validation harness
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Preserve disposable harness and select exact production source
+        run: |
+          cp config/validation/silent-native-cli-downloads.test.txt "$RUNNER_TEMP/silent-native-cli-downloads.test.txt"
+          git checkout --detach "$SOURCE_SHA"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git diff --exit-code
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Run original changed-code gate
+        if: runner.os == 'Linux'
+        run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=1 --timeout=20 | tee "$RUNNER_TEMP/silent-update-gate.log"
+      - name: Exercise real portable updater processes and actual client ceiling
+        run: |
+          cp "$RUNNER_TEMP/silent-native-cli-downloads.test.txt" "$SMOKE"
+          trap 'rm -f "$SMOKE"' EXIT
+          pnpm test "$SMOKE" --maxWorkers=1 --reporter=json --outputFile="$RUNNER_TEMP/silent-update-patched.json" | tee "$RUNNER_TEMP/silent-update-patched.log"
+          node -e 'const fs=require("node:fs");const r=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+"/silent-update-patched.json","utf8"));if(r.numPassedTests!==5||r.numFailedTests!==0)throw Error(JSON.stringify(r));console.log("Real updater processes: both thirteen-minute downloads finish, stuck download stops at thirty minutes, native prompt and npm controls pass.")'
+      - name: Prove original host and client behavior fails
+        run: |
+          git checkout --detach "$BASE_SHA"
+          cp "$RUNNER_TEMP/silent-native-cli-downloads.test.txt" "$SMOKE"
+          trap 'rm -f "$SMOKE"; git checkout --detach "$SOURCE_SHA"' EXIT
+          set +e
+          pnpm test "$SMOKE" --maxWorkers=1 --reporter=json --outputFile="$RUNNER_TEMP/silent-update-baseline.json" > "$RUNNER_TEMP/silent-update-baseline.log" 2>&1
+          result=$?
+          set -e
+          test "$result" != 0
+          node <<'JS'
+          const fs = require('node:fs')
+          const r = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/silent-update-baseline.json', 'utf8'))
+          const failed = r.testResults.flatMap(s => s.assertionResults).filter(t => t.status === 'failed')
+          if (r.numFailedTests !== 3 || r.numPassedTests !== 2 || failed.length !== 3 || !failed.every(t => t.failureMessages.some(m => m.includes('AssertionError')))) throw Error(JSON.stringify(r))
+          console.log('Original source: both native downloads are killed early; native prompt and npm controls still pass.')
+          JS
+      - name: Isolate the former twelve-minute client cutoff
+        run: |
+          git show "$BASE_SHA:$CLIENT" > "$CLIENT"
+          cp "$RUNNER_TEMP/silent-native-cli-downloads.test.txt" "$SMOKE"
+          trap 'rm -f "$SMOKE"; git restore --source="$SOURCE_SHA" -- "$CLIENT"' EXIT
+          set +e
+          pnpm test "$SMOKE" -t 'finishes a silent' --maxWorkers=1 --reporter=json --outputFile="$RUNNER_TEMP/silent-update-client-baseline.json" > "$RUNNER_TEMP/silent-update-client-baseline.log" 2>&1
+          result=$?
+          set -e
+          test "$result" != 0
+          node <<'JS'
+          const fs = require('node:fs')
+          const r = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/silent-update-client-baseline.json', 'utf8'))
+          const failed = r.testResults.flatMap(s => s.assertionResults).filter(t => t.status === 'failed')
+          if (r.numFailedTests !== 2 || failed.length !== 2 || !failed.every(t => t.fullName.startsWith('finishes a silent') && t.failureMessages.some(m => m.includes('settled: true')))) throw Error(JSON.stringify(r))
+          console.log('Patched host with original client ceiling: live downloads incorrectly settle the client at twelve minutes.')
+          JS
+      - name: Exercise existing updater controls
+        run: pnpm test src/main/agent-cli-update/agent-cli-update-agents.test.ts src/main/agent-cli-update/agent-cli-update-run.test.ts src/main/agent-cli-update/agent-cli-update-timeout.test.ts --maxWorkers=2 | tee "$RUNNER_TEMP/silent-update-controls.log"
+      - name: Execute the unchanged pre-commit hook
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          test ! -e "$SMOKE"
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name 'Orca validation'
+          git config user.email 'validation@example.invalid'
+          git reset --soft "$BASE_SHA"
+          git commit -m 'ci: validate bounded silent native CLI downloads' | tee "$RUNNER_TEMP/silent-update-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Verify unchanged source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test ! -e "$SMOKE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: silent-update-${{ runner.os }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/silent-update-*.log
+            ${{ runner.temp }}/silent-update-*.json
