@@ -1,0 +1,111 @@
+name: Verify Unix socket filesystem fallback
+on:
+  push:
+    branches: [validate/socket-filesystem-fallback-63885-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: c9d9753cbe175d7065d3976773d05e26797209e7
+      SOURCE_PARENT: b124fe5d3be91e12c08f4813e26b7978b8f69be8
+      SOURCE_TREE: df224e3c4bd216fc28becea69e7eb54830455426
+      BASE_SHA: b124fe5d3be91e12c08f4813e26b7978b8f69be8
+    steps:
+      - name: Checkout exact production source
+        uses: actions/checkout@v6
+        with:
+          ref: c9d9753cbe175d7065d3976773d05e26797209e7
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify immutable source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$SOURCE_PARENT"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git diff --exit-code
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Exercise real socket publication, replacement, metadata and ordinary startup
+        run: pnpm test src/main/daemon/endpoint/publication/testing/daemon-socket-filesystem-fallback.test.ts src/main/runtime/rpc/server/runtime-rpc-socket-filesystem-fallback.test.ts src/main/daemon/endpoint/publication/testing/daemon-socket-endpoint-path.test.ts src/main/daemon/server/testing/daemon-startup-notice.test.ts src/main/daemon/launch/daemon-live-handover.test.ts src/main/daemon/launch/daemon-live-handover-rollforward.test.ts src/main/runtime/rpc/server/runtime-rpc-candidate-fence.test.ts --maxWorkers=2 | tee "$RUNNER_TEMP/socket-filesystem-fallback-tests.log"
+      - name: Verify both new regressions fail on the original production files
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          paths=(src/main/daemon/server/daemon-server-lifecycle.ts src/main/runtime/rpc/server/runtime-rpc-lifecycle.ts src/main/daemon/endpoint/publication/unix-socket-bind-fallback.ts src/main/daemon/server/daemon-listen-and-publish.ts src/main/runtime/rpc/server/runtime-rpc-socket-start.ts)
+          trap 'git restore --source="$SOURCE_SHA" -- "${paths[@]}"' EXIT
+          git restore --source="$BASE_SHA" -- "${paths[@]}"
+          set +e
+          node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts src/main/daemon/endpoint/publication/testing/daemon-socket-filesystem-fallback.test.ts src/main/runtime/rpc/server/runtime-rpc-socket-filesystem-fallback.test.ts --maxWorkers=2 > "$RUNNER_TEMP/socket-filesystem-fallback-baseline.log" 2>&1
+          baseline_status=$?
+          set -e
+          cat "$RUNNER_TEMP/socket-filesystem-fallback-baseline.log"
+          git restore --source="$SOURCE_SHA" -- "${paths[@]}"
+          trap - EXIT
+          test "$baseline_status" -ne 0
+          python - <<'PY'
+          import os, re
+          from pathlib import Path
+          log = Path(os.environ["RUNNER_TEMP"], "socket-filesystem-fallback-baseline.log").read_text()
+          log = re.sub(r'\x1b\[[0-9;]*m', '', log)
+          assert "Test Files  2 failed (2)" in log, log[-4000:]
+          assert log.count("Error: Filesystem does not support Unix sockets") >= 2, log[-4000:]
+          PY
+      - name: Run original required changed-code gate
+        if: runner.os == 'Linux'
+        run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=1 --timeout=20 | tee "$RUNNER_TEMP/socket-filesystem-fallback-changed-gate.log"
+      - name: Execute the unmodified pre-commit hook
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name "Orca validation"
+          git config user.email "validation@example.invalid"
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: validate Unix socket filesystem fallback" | tee "$RUNNER_TEMP/socket-filesystem-fallback-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Verify unchanged production source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: socket-filesystem-fallback-${{ runner.os }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/socket-filesystem-fallback-changed-gate.log
+            ${{ runner.temp }}/socket-filesystem-fallback-tests.log
+            ${{ runner.temp }}/socket-filesystem-fallback-pre-commit.log
+            ${{ runner.temp }}/socket-filesystem-fallback-baseline.log
