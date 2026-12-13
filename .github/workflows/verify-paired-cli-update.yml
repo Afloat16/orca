@@ -1,0 +1,327 @@
+name: Verify paired-server CLI updates
+on:
+  push:
+    branches: [validate/paired-server-cli-update-67056-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: fc3568673b384251ccad851876c99fe3560a6730
+      SOURCE_TREE: 42171148645ffd8c925095ecd2dbdc5310433898
+      BASE_SHA: 088a768705e963c83ff23fbd18704c238f75be2f
+      FIXTURE: src/cli/hosts/paired-server-update.validation.test.ts
+    steps:
+      - name: Checkout exact production source
+        uses: actions/checkout@v6
+        with:
+          ref: fc3568673b384251ccad851876c99fe3560a6730
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify immutable source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git diff --exit-code
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Original changed-code gate
+        if: runner.os == 'Linux'
+        run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=1 --timeout=20
+      - name: Unmodified pre-commit hook
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name "Orca validation"
+          git config user.email "validation@example.invalid"
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: validate paired-server CLI updates"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Materialize validation-only actual CLI and RPC fixture
+        run: |
+          cat > "$FIXTURE" <<'TS'
+          import '../../main/runtime/rpc/dispatch/testing/unused-default-rpc-methods.test-fixture'
+          import '../../shared/remote-runtime/host-store/environment-store-worker-test-fixture'
+          import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+          import { tmpdir } from 'node:os'
+          import { join } from 'node:path'
+          import { afterEach, expect, it, vi } from 'vitest'
+          import { OrcaRuntimeService } from '../../main/runtime/orca-runtime'
+          import { OrcaRuntimeRpcServer } from '../../main/runtime/rpc/server/runtime-rpc'
+          import { defineMethod } from '../../main/runtime/rpc/core'
+          import { UPDATER_METHODS } from '../../main/runtime/rpc/methods/updater/updater'
+          import { MANAGED_SERVER_METHODS } from '../../main/runtime/rpc/methods/host-management/managed-server'
+          import { configureRemoteServerUpdater } from '../../main/runtime/hosts/management/remote-server-updater'
+          import { registerManagedServerActions } from '../../main/runtime/hosts/management/managed-server-actions-registry'
+          import { requireManagedOrcadEnvironment } from '../../main/managed-server/lifecycle/orcad-managed-runtime-context'
+          import { addEnvironmentFromPairingCode, updateEnvironmentFromPairingCode } from '../../shared/remote-runtime/host-store/runtime-environment-store'
+          import { REMOTE_SERVER_UPDATE_CAPABILITY, REMOTE_SERVER_UPDATE_PINNED_CAPABILITY, type RemoteServerUpdateRestartImpact } from '../../shared/remote-runtime/host-catalog/remote-server-update'
+          import { MANAGED_SERVER_RUNTIME_CAPABILITY } from '../../shared/remote-runtime/protocol/host-runtime-capabilities'
+          import { runCliMain } from '../cli-main'
+          
+          const TARGET = '1.4.308'
+          let directory = ''
+          let servers: OrcaRuntimeRpcServer[] = []
+          let restarting: Promise<void> | undefined
+          afterEach(async () => {
+            await restarting
+            for (const server of servers.reverse()) await server.stop()
+            servers = []
+            restarting = undefined
+            registerManagedServerActions(null)
+            vi.unstubAllEnvs()
+            vi.restoreAllMocks()
+            process.exitCode = 0
+            if (directory) rmSync(directory, { recursive: true, force: true, maxRetries: 10 })
+          })
+          
+          async function setup(options: { busy?: boolean; current?: boolean; manual?: boolean; pinned?: boolean; rePairOnDownload?: boolean; rePairAfterInstall?: boolean; wrongPin?: boolean } = {}) {
+            directory = mkdtempSync(join(tmpdir(), 'orca-paired-cli-update-'))
+            const localHome = join(directory, 'local')
+            const remoteHome = join(directory, 'remote')
+            mkdirSync(localHome)
+            mkdirSync(remoteHome)
+            const impact: RemoteServerUpdateRestartImpact = {
+              chats: options.busy ? [{ sessionId: 'active-chat', agent: 'codex', worktreeId: null, title: 'Running work' }] : [],
+              terminalPtyIds: options.busy ? ['live-shell'] : [],
+              plainSshTerminals: []
+            }
+            let version = options.current ? TARGET : '1.4.307'
+            let phase: 'idle' | 'available' | 'downloaded' = 'idle'
+            const effects = { checks: [] as string[], downloads: 0, installs: 0, fromRuntime: '', toRuntime: '' }
+            const support = { automatic: !options.manual, installMode: options.manual ? 'unsupported-headless-serve' as const : 'supervised-headless-serve' as const, reason: options.manual ? 'manual-service-update-required' as const : 'available' as const }
+            let remote!: OrcaRuntimeRpcServer
+            let remoteRuntime!: OrcaRuntimeService
+            let port = 0
+            let pairingUrl = ''
+            let environmentId = ''
+            const snapshot = (runtimeId: string) => ({
+              runtimeId, appVersion: version, support, pinnedVersionSupported: true as const,
+              status: phase === 'idle' ? { state: 'idle' as const } : phase === 'available' ? { state: 'available' as const, version: TARGET, changelog: null } : { state: 'downloaded' as const, version: TARGET }
+            })
+            const startRemote = async () => {
+              remoteRuntime = new OrcaRuntimeService()
+              remote = new OrcaRuntimeRpcServer({
+                runtime: remoteRuntime, userDataPath: remoteHome, enableWebSocket: true, wsPort: port,
+                preferPinnedWsPort: true, requirePinnedWsPort: port !== 0,
+                methods: [
+                  defineMethod({ name: 'status.get', permission: 'workspace', share: 'not-shared', params: null,
+                    handler: () => ({ ...remoteRuntime.getStatus(), appVersion: version, remoteUpdateSupport: support, capabilities: [...(remoteRuntime.getStatus().capabilities ?? []), REMOTE_SERVER_UPDATE_CAPABILITY, ...(options.pinned === false ? [] : [REMOTE_SERVER_UPDATE_PINNED_CAPABILITY])] }) }),
+                  ...UPDATER_METHODS.filter(method => method.name !== 'updater.restartImpact'),
+                  defineMethod({ name: 'updater.restartImpact', permission: 'workspace', share: 'not-shared', params: null, handler: () => impact })
+                ]
+              })
+              servers.push(remote)
+              await remote.start()
+            }
+            configureRemoteServerUpdater({
+              getSnapshot: snapshot,
+              check: (runtimeId, opts) => {
+                effects.checks.push(opts?.targetTag ?? '')
+                phase = 'available'
+                return { ...snapshot(runtimeId), pinnedVersion: options.wrongPin ? '1.4.309' : TARGET }
+              },
+              download: async runtimeId => {
+                effects.downloads += 1
+                phase = 'downloaded'
+                if (options.rePairOnDownload) await updateEnvironmentFromPairingCode(localHome, environmentId, { pairingCode: pairingUrl })
+                return snapshot(runtimeId)
+              },
+              install: async (runtimeId, opts) => {
+                expect(opts?.expectedVersion).toBe(TARGET)
+                effects.installs += 1
+                const fromVersion = version
+                effects.fromRuntime = runtimeId
+                if (options.rePairAfterInstall) await updateEnvironmentFromPairingCode(localHome, environmentId, { pairingCode: pairingUrl })
+                restarting = new Promise(resolve => setTimeout(resolve, 10)).then(async () => {
+                  await remote.stop()
+                  version = TARGET
+                  phase = 'idle'
+                  await startRemote()
+                  effects.toRuntime = remoteRuntime.getRuntimeId()
+                })
+                return { accepted: true, fromVersion, targetVersion: TARGET, runtimeId }
+              }
+            }, 'supervised-headless-serve')
+            await startRemote()
+            const offer = remote.createPairingOffer({ address: '127.0.0.1', scope: 'runtime', name: 'Paired CLI validation' })
+            if (!offer.available) throw Error('Pairing unavailable')
+            port = Number(new URL(offer.endpoint).port)
+            pairingUrl = offer.pairingUrl
+            const environment = await addEnvironmentFromPairingCode(localHome, { name: 'test-machine', pairingCode: pairingUrl })
+            environmentId = environment.id
+            const unavailable = async (): Promise<never> => { throw Error('Unused fixture SSH action') }
+            registerManagedServerActions({
+              update: async selector => { await requireManagedOrcadEnvironment(localHome, selector); return unavailable() },
+              status: unavailable, rollback: unavailable, recover: unavailable, stop: unavailable,
+              cancelStop: unavailable, forget: unavailable, forgetRedundant: unavailable
+            })
+            const localRuntime = new OrcaRuntimeService()
+            const local = new OrcaRuntimeRpcServer({
+              runtime: localRuntime, userDataPath: localHome,
+              methods: [
+                defineMethod({ name: 'status.get', permission: 'workspace', share: 'not-shared', params: null,
+                  handler: () => ({ ...localRuntime.getStatus(), appVersion: TARGET, capabilities: [...(localRuntime.getStatus().capabilities ?? []), MANAGED_SERVER_RUNTIME_CAPABILITY] }) }),
+                ...MANAGED_SERVER_METHODS
+              ]
+            })
+            servers.push(local)
+            await local.start()
+            vi.stubEnv('ORCA_USER_DATA_PATH', localHome)
+            vi.stubEnv('ORCA_ENVIRONMENT', '')
+            vi.stubEnv('ORCA_PAIRING_CODE', '')
+            const run = async (...flags: string[]) => {
+              const out: string[] = []
+              const log = vi.spyOn(console, 'log').mockImplementation((text: unknown) => out.push(String(text)))
+              const error = vi.spyOn(console, 'error').mockImplementation((text: unknown) => out.push(String(text)))
+              process.exitCode = 0
+              await runCliMain(['environment', 'update', '--environment', 'test-machine', '--json', ...flags], directory)
+              const exitCode = process.exitCode ?? 0
+              process.exitCode = 0
+              log.mockRestore()
+              error.mockRestore()
+              const output = out.find(text => text.startsWith('{'))
+              if (!output) throw Error('No JSON CLI result: ' + out.join('\n'))
+              return { exitCode, output: JSON.parse(output) }
+            }
+            return { run, effects }
+          }
+          
+          it('updates one paired server through the real CLI and proves a replacement runtime on target version', async () => {
+            const s = await setup()
+            const answer = await s.run()
+            process.stdout.write(JSON.stringify({ scenario: 'paired-target-update', answer, effects: s.effects }) + '\n')
+            expect(answer.exitCode).toBe(0)
+            expect(answer.output).toMatchObject({ ok: true, result: { outcome: 'updated', currentVersion: TARGET } })
+            expect(s.effects.checks).toEqual(['v1.4.308'])
+            expect(s.effects.downloads).toBe(1)
+            expect(s.effects.installs).toBe(1)
+            expect(s.effects.toRuntime).not.toBe(s.effects.fromRuntime)
+            expect(answer.output.result.runtimeId).toBe(s.effects.toRuntime)
+          })
+          
+          it('defers live work for default and bare force, then accepts explicit force and yes', async () => {
+            const s = await setup({ busy: true })
+            for (const flags of [[], ['--force']]) {
+              const answer = await s.run(...flags)
+              expect(answer.exitCode).not.toBe(0)
+              expect(answer.output).toMatchObject({ ok: false, error: { code: 'remote_server_update_deferred', data: { outcome: 'deferred', restartImpact: { terminalPtyIds: ['live-shell'] } } } })
+              expect(s.effects.installs).toBe(0)
+            }
+            const confirmed = await s.run('--force', '--yes')
+            expect(confirmed.exitCode).toBe(0)
+            expect(s.effects.installs).toBe(1)
+          })
+          
+          it('reports a current paired server without starting its updater', async () => {
+            const s = await setup({ current: true })
+            const answer = await s.run()
+            expect(answer.exitCode).toBe(0)
+            expect(answer.output.result.outcome).toBe('already-current')
+            expect(s.effects.checks).toEqual([])
+            expect(s.effects.installs).toBe(0)
+          })
+          
+          it.each([{ manual: true }, { pinned: false }])('refuses unsupported paired updaters before changing them: %j', async options => {
+            const s = await setup(options)
+            const answer = await s.run('--force', '--yes')
+            expect(answer.exitCode).not.toBe(0)
+            expect(s.effects.checks).toEqual([])
+            expect(s.effects.downloads).toBe(0)
+            expect(s.effects.installs).toBe(0)
+          })
+          
+          it('does not install after the pairing changes during download', async () => {
+            const s = await setup({ rePairOnDownload: true })
+            const answer = await s.run('--force', '--yes')
+            expect(answer.exitCode).not.toBe(0)
+            expect(answer.output.error.message).toContain('re-paired')
+            expect(s.effects.installs).toBe(0)
+          })
+          
+          it('does not download a different version offered for the requested target', async () => {
+            const s = await setup({ wrongPin: true })
+            const answer = await s.run('--force', '--yes')
+            expect(answer.exitCode).not.toBe(0)
+            expect(answer.output.error.message).toContain('requested version')
+            expect(s.effects.downloads).toBe(0)
+            expect(s.effects.installs).toBe(0)
+          })
+          
+          it('reports a changed pairing immediately while waiting after install', async () => {
+            const s = await setup({ rePairAfterInstall: true })
+            const answer = await s.run('--force', '--yes')
+            expect(answer.exitCode).not.toBe(0)
+            expect(answer.output.error.message).toContain('re-paired')
+            expect(s.effects.installs).toBe(1)
+          }, 20_000)
+          TS
+      - name: Actual CLI, saved pairing, encrypted WebSocket, update RPC and restart
+        run: |
+          node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts "$FIXTURE" --maxWorkers=1 --testTimeout=30000 --hookTimeout=60000 --reporter=json --outputFile=paired-update-patched.json
+          node <<'JS'
+          const r = require('./paired-update-patched.json');
+          if (r.numPassedTests !== 8 || r.numFailedTests !== 0) throw Error(JSON.stringify(r));
+          console.log('Eight actual CLI and paired RPC scenarios passed.');
+          JS
+      - name: Original SSH-only entry rejects the same paired server
+        run: |
+          git restore --source="$BASE_SHA" -- src/cli/hosts/managed-server.ts
+          set +e
+          node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts "$FIXTURE" --maxWorkers=1 --testTimeout=30000 --hookTimeout=60000 --testNamePattern='updates one paired server through the real CLI' --reporter=json --outputFile=paired-update-original.json
+          baseline_exit=$?
+          set -e
+          test "$baseline_exit" -ne 0
+          node <<'JS'
+          const r = require('./paired-update-original.json');
+          const failed = r.testResults.flatMap(s => s.assertionResults).filter(t => t.status === 'failed');
+          if (r.numFailedTests !== 1 || r.numPassedTests !== 0 || failed.length !== 1 || !failed[0].failureMessages.some(m => m.includes('AssertionError'))) throw Error(JSON.stringify(r));
+          console.log('Original entry rejects the same non-SSH paired server; the new update succeeds.');
+          JS
+          git restore --source="$SOURCE_SHA" -- src/cli/hosts/managed-server.ts
+          rm "$FIXTURE"
+      - name: Existing update and SSH force controls
+        run: |
+          node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts src/shared/remote-runtime/host-updates/remote-server-updater-polling.test.ts src/shared/remote-runtime/host-updates/remote-server-install-failure-probe.test.ts src/main/runtime/rpc/methods/host-management/managed-server.test.ts src/main/managed-server/lifecycle/orcad-managed-update-force.test.ts src/main/runtime/hosts/management/remote-server-updater.test.ts --maxWorkers=1
+      - name: Final source integrity
+        if: always()
+        run: |
+          git restore --source="$SOURCE_SHA" -- src/cli/hosts/managed-server.ts
+          rm -f "$FIXTURE"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Keep wire reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: paired-cli-update-${{ runner.os }}
+          path: paired-update-*.json
