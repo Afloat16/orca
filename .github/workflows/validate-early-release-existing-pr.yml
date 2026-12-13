@@ -20,7 +20,7 @@ jobs:
       - name: Checkout comparison fixture
         uses: actions/checkout@v6
         with:
-          fetch-depth: 2
+          fetch-depth: 4
           persist-credentials: false
       - name: Preserve fixture and select exact existing PR head
         run: |

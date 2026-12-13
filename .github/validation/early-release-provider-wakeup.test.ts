@@ -42,7 +42,7 @@ for (const committed of [false, true]) {
       expect(await events.written!()).toEqual({ ok: true })
       expect((await rig.host.currentWork(SESSION))?.working()).toBe(false)
       const child = sessions.get(SESSION)!.child!
-      const journal = rig.journal()
+      const journal = sessions.get(SESSION)!.journal
       const readWork = journal.readWork.bind(journal)
       let workReads = 0
       journal.readWork = async (capture, operation, signal) => {
