@@ -23,15 +23,15 @@ jobs:
       BASE_SHA: 088a768705e963c83ff23fbd18704c238f75be2f
       SMOKE: src/main/agent-cli-update/agent-cli-silent-download.validation.test.ts
       CLIENT: src/shared/agent-launch/installation/agent-cli-update-runs.ts
-      ORCA_SILENT_UPDATER_CLEANUP: ${{ runner.temp }}/silent-update-fixture-directories.jsonl
     steps:
       - name: Checkout validation harness
         uses: actions/checkout@v6
         with:
-          fetch-depth: 5
+          fetch-depth: 6
           persist-credentials: false
       - name: Preserve disposable harness and select exact production source
         run: |
+          printf 'ORCA_SILENT_UPDATER_CLEANUP=%s/silent-update-fixture-directories.jsonl\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
           cp config/validation/silent-native-cli-downloads.test.txt "$RUNNER_TEMP/silent-native-cli-downloads.test.txt"
           git checkout --detach "$SOURCE_SHA"
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
