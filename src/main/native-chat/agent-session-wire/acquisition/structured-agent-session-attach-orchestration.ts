@@ -1,4 +1,7 @@
-import { readAttachTelemetryCaller } from './structured-agent-session-attach-telemetry'
+import {
+  readAttachTelemetryCaller,
+  withAttachCreatePhases
+} from './structured-agent-session-attach-telemetry'
 import {
   keptProviderRelaySpawnToken,
   providerRelayReattached
@@ -10,7 +13,11 @@ import {
   type AttachAttempt
 } from './structured-agent-session-attach-publish'
 import { agentSessionLeaseAdmitsWriter } from '../../../../shared/agent-session/lifecycle/leases/agent-session-lease-adjudication'
-import { refuse } from '../../../../shared/agent-session/failures/agent-session-wire-refusals'
+import {
+  refuse,
+  refuseUnclassified
+} from '../../../../shared/agent-session/failures/agent-session-wire-refusals'
+import * as admission from '../../../updater/lifecycle/update-restart-work-admission'
 import { randomUUID } from 'node:crypto'
 import type {
   AgentSessionAttachResult,
@@ -40,12 +47,6 @@ import {
   type StructuredAgentSessionAttachLock
 } from './structured-agent-session-attach-lock'
 
-import {
-  type AgentSessionCreatePhaseRecorder,
-  addAgentSessionCreatePhaseAttributes,
-  withAgentSessionSpan
-} from '../../../observability/agent-session-instrumentation'
-
 /** The attach an agent start runs under its own lock (`structured-agent-session-start-flight`);
  *  `attachStructuredAgentSession` runs the same steps inside one `serialize`, for a client. */
 export function attachStructuredAgentSessionForStart(
@@ -65,7 +66,7 @@ export function attachStructuredAgentSession(
 ): Promise<AgentSessionMutationResult<AgentSessionAttachResult>> {
   const sessionId = params.envelope.sessionId
   // Track from enqueue so quit drains queued attaches before eviction, preventing late orphan spawns.
-  const run = (recordPhase?: AgentSessionCreatePhaseRecorder) =>
+  const run = (recordPhase?: StructuredAgentSessionAttachOptions['recordPhase']) =>
     context.tasks.trackAttach(
       (async () => {
         for (;;) {
@@ -101,21 +102,7 @@ export function attachStructuredAgentSession(
       })(),
       { sessionId, location: params.location }
     )
-  if (params.envelope.expectedRuntimeFence !== null) {
-    return run()
-  }
-  return withAgentSessionSpan(async (span) => {
-    const startedAtMs = Date.now()
-    const phases: Parameters<AgentSessionCreatePhaseRecorder>[0][] = []
-    try {
-      return await run((timing) => phases.push(timing))
-    } finally {
-      addAgentSessionCreatePhaseAttributes(span, {
-        totalDurationMs: Math.max(0, Date.now() - startedAtMs),
-        phases
-      })
-    }
-  })
+  return withAttachCreatePhases(params.envelope.expectedRuntimeFence === null, run)
 }
 
 async function runAttach(
@@ -124,6 +111,16 @@ async function runAttach(
   params: AgentSessionAttachParams,
   options: StructuredAgentSessionAttachOptions
 ): Promise<AgentSessionMutationResult<AgentSessionAttachResult>> {
+  const release = admission.admitUpdateRestartNativeWork(params.envelope.sessionId)
+  if (!release) {
+    return {
+      ok: false,
+      refusal: refuseUnclassified(
+        'agent_session_owner_restart_failed',
+        admission.UPDATE_RESTART_WORK_CLOSED_MESSAGE
+      )
+    }
+  }
   // Register cancellation before any phase; background-start locks already registered their controller.
   const acquire = options.lock
     ? null
@@ -132,6 +129,7 @@ async function runAttach(
   try {
     return await runAttachUnderAbort(context, callerKey, params, options, lock)
   } finally {
+    release()
     acquire?.end()
     if (isStructuredAgentSessionStartupExpired(lock.signal.reason)) {
       options.onStartupExpired?.()

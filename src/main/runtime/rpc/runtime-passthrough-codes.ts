@@ -40,6 +40,8 @@ export const RUNTIME_PASSTHROUGH_CODES: ReadonlySet<string> = new Set([
   'remote_update_not_available',
   'remote_update_not_downloaded',
   'remote_update_version_mismatch',
+  'remote_update_restart_impact_changed',
+  'remote_update_restart_consent_unsupported',
   'remote_update_server_policy_blocked',
   'connectors_disabled',
   BOT_TELEGRAM_OFF,

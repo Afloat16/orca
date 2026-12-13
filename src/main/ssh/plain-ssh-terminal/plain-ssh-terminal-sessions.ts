@@ -1,4 +1,5 @@
 /** Offer one ephemeral unmanaged SSH session per blocked-migration host; no workspace persistence, agent/status or connected-host state. End on SSH exit, window close/reload or app quit. */
+import { admitUpdateRestartWork } from '../../updater/lifecycle/update-restart-work-admission'
 import { randomUUID } from 'node:crypto'
 import type * as pty from 'node-pty'
 import type { SshTarget } from '../../../shared/remote-runtime/ssh/ssh-types'
@@ -123,6 +124,9 @@ export async function openPlainSshTerminal(
   const held = slots.get(target.id)
   if (held && held.owner !== request.owner) {
     return { ok: false, reason: 'already-open' }
+  }
+  if (!admitUpdateRestartWork()) {
+    return { ok: false, reason: 'cancelled' }
   }
   // Same-window opens supersede their own stale per-host claim.
   if (held) {

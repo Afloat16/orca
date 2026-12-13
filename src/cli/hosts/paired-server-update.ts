@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { isValidAppVersion } from '../../shared/app-lifecycle/identity/app-version'
 import {
   isListedRemoteServer,
@@ -56,21 +57,29 @@ export async function updatePairedServer(context: HandlerContext): Promise<boole
     targetVersion,
     transport
   )
-  if (entry.phase === 'current') {
-    printResult(
-      { ...local, result: { ...entry, outcome: 'already-current' } },
-      json,
-      () => `${environment.name} already runs ${entry.currentVersion}.`
-    )
-    return true
+  if (update.refusal()) {
+    throw update.refusal()
   }
-  if (entry.phase !== 'available' || !status) {
+  if ((entry.phase !== 'available' && entry.phase !== 'current') || !status) {
     throw new RuntimeClientError(
       'remote_server_update_unavailable',
       entry.error ??
         `This server requires a manual update (${entry.support?.reason ?? entry.phase}).`,
       entry
     )
+  }
+  if (entry.phase === 'current') {
+    printResult(
+      {
+        id: randomUUID(),
+        ok: true,
+        _meta: { runtimeId: entry.runtimeId ?? status.runtimeId },
+        result: { ...entry, outcome: 'already-current' }
+      },
+      json,
+      () => `${environment.name} already runs ${entry.currentVersion}.`
+    )
+    return true
   }
   update.pin(status)
   const result = await runRemoteServerUpdate(entry, transport, () => {})
@@ -80,14 +89,18 @@ export async function updatePairedServer(context: HandlerContext): Promise<boole
   }
   if (result.phase !== 'updated' && result.phase !== 'current') {
     throw new RuntimeClientError(
-      'remote_server_update_failed',
-      result.error ?? 'The server update did not complete.',
+      result.install ? 'remote_server_update_unconfirmed' : 'remote_server_update_failed',
+      result.install
+        ? 'The server accepted installation, but its replacement version could not be confirmed. Check its version before retrying.'
+        : (result.error ?? 'The server update did not complete.'),
       result
     )
   }
   printResult(
     {
-      ...local,
+      id: randomUUID(),
+      ok: true,
+      _meta: { runtimeId: result.runtimeId ?? status.runtimeId },
       result: { ...result, outcome: result.phase === 'updated' ? 'updated' : 'already-current' }
     },
     json,

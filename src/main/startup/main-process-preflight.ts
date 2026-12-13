@@ -165,12 +165,13 @@ function initializeMainProcessPreflight(options: MainProcessPreflightOptions): b
   process.env.ORCA_APP_VERSION = app.getVersion()
   configureRemoteServerUpdater(
     {
+      ...(process.platform === 'darwin' ? {} : { guardedUpdates: true }),
       getSnapshot: async (runtimeId) =>
         (await loadUpdaterService()).getRemoteServerUpdaterSnapshot(runtimeId),
       check: async (runtimeId, options) =>
         (await loadUpdaterService()).checkForRemoteServerUpdate(runtimeId, options),
-      download: async (runtimeId) =>
-        (await loadUpdaterService()).downloadRemoteServerUpdate(runtimeId),
+      download: async (runtimeId, options) =>
+        (await loadUpdaterService()).downloadRemoteServerUpdate(runtimeId, options),
       install: async (runtimeId, options) =>
         (await loadUpdaterService()).installRemoteServerUpdate(runtimeId, options)
     },

@@ -1,5 +1,8 @@
 import { app } from 'electron'
-import type { UpdateStatus } from '../../../shared/updater/update-status-types'
+import type {
+  QuitAndInstallAdmission,
+  UpdateStatus
+} from '../../../shared/updater/update-status-types'
 import type { UpdateInstallTrigger } from './updater-state'
 import type { TeamUpdateRestartScope } from './team-update-restart-record'
 import { TeamUpdateRestartController } from './team-update-restart'
@@ -111,7 +114,13 @@ export abstract class UpdaterRequiredRestart extends UpdaterRemoteStatus {
         return
       }
     }
-    await this.performQuitAndInstall(trigger, isCurrentTeamRestart)
+    try {
+      await this.performQuitAndInstall(trigger, isCurrentTeamRestart)
+    } finally {
+      if (!this.quitAndInstallInProgress) {
+        this.releaseRemoteUpdateInstallGuard()
+      }
+    }
   }
 
   protected sendInstallFailureStatus(status: UpdateStatus): void {
@@ -128,5 +137,5 @@ export abstract class UpdaterRequiredRestart extends UpdaterRemoteStatus {
   protected abstract quitAndInstall(
     trigger: UpdateInstallTrigger,
     isCurrentTeamRestart?: () => boolean
-  ): void
+  ): QuitAndInstallAdmission
 }

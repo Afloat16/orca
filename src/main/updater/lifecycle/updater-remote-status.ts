@@ -1,9 +1,14 @@
 import { app } from 'electron'
 import { translateMain } from '../../i18n/main-i18n'
 import { normalizeTagToVersion } from '../../../shared/updater/release-channel'
-import type { UpdateCheckOptions, UpdateStatus } from '../../../shared/updater/update-status-types'
+import type {
+  QuitAndInstallAdmission,
+  UpdateCheckOptions,
+  UpdateStatus
+} from '../../../shared/updater/update-status-types'
 import {
   assertExpectedRemoteUpdateVersion,
+  type RemoteServerUpdateDownloadOptions,
   type RemoteServerUpdateInstallOptions,
   type RemoteServerUpdateInstallResult,
   type RemoteServerUpdaterSnapshot,
@@ -96,12 +101,20 @@ export abstract class UpdaterRemoteStatus extends UpdaterNudge {
     return targetTag ? { ...snapshot, pinnedVersion: normalizeTagToVersion(targetTag) } : snapshot
   }
 
-  protected downloadRemoteServerUpdate(runtimeId: string): RemoteServerUpdaterSnapshot {
+  protected downloadRemoteServerUpdate(
+    runtimeId: string,
+    options?: RemoteServerUpdateDownloadOptions
+  ): RemoteServerUpdaterSnapshot {
     this.assertRemoteServerUpdateAvailable()
     this.assertRemoteUpdaterIdle()
     if (this.currentStatus.state !== 'available') {
       throw new Error('remote_update_not_available')
     }
+    assertExpectedRemoteUpdateVersion(
+      options?.expectedVersion,
+      this.currentStatus.version,
+      this.availableVersion
+    )
     this.downloadUpdate()
     return this.getRemoteServerUpdaterSnapshot(runtimeId)
   }
@@ -127,9 +140,21 @@ export abstract class UpdaterRemoteStatus extends UpdaterNudge {
       targetVersion,
       runtimeId
     }
-    // No local window asked, so main must back up editors and save state before the restart.
-    this.quitAndInstall('remote')
-    return result
+    const consent = options?.restartConsent
+    if (consent) {
+      this.beginRemoteUpdateInstallGuard(targetVersion, consent)
+    }
+    try {
+      // No local window asked, so main must back up editors and save state before the restart.
+      const admission = this.quitAndInstall('remote')
+      if (consent && !admission.accepted) {
+        throw new Error('remote_update_not_available')
+      }
+      return result
+    } catch (error) {
+      this.releaseRemoteUpdateInstallGuard()
+      throw error
+    }
   }
 
   private assertRemoteUpdaterIdle(): void {
@@ -158,5 +183,5 @@ export abstract class UpdaterRemoteStatus extends UpdaterNudge {
   }
 
   protected abstract downloadUpdate(): void
-  protected abstract quitAndInstall(trigger: UpdateInstallTrigger): void
+  protected abstract quitAndInstall(trigger: UpdateInstallTrigger): QuitAndInstallAdmission
 }

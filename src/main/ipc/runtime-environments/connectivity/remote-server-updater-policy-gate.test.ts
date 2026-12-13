@@ -64,8 +64,9 @@ class TestHostUpdater extends UpdaterRemoteStatus {
     this.currentStatus = { state: 'downloaded', version: downloadedVersion }
   }
   protected downloadUpdate(): void {}
-  protected quitAndInstall(): void {
+  protected quitAndInstall(): { accepted: true } {
     this.restarted = true
+    return { accepted: true }
   }
   protected override holdUpdateForTeamPolicy(): boolean {
     return false

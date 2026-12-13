@@ -1173,7 +1173,11 @@ import {
   TerminalUnsubscribe,
   TerminalUpdateViewport
 } from './terminal/terminal-viewport-schemas-params'
-import { UpdaterCheckParams, UpdaterInstallParams } from './updater/updater-params'
+import {
+  UpdaterCheckParams,
+  UpdaterDownloadParams,
+  UpdaterInstallParams
+} from './updater/updater-params'
 import {
   WebhookCallShow,
   WebhookCalls,
@@ -2550,7 +2554,7 @@ export const RPC_PARAMS_BY_METHOD = {
   'ui.setJiraQuickFilters': JiraQuickFilterStateParam,
   'ui.setWorkspaceNotificationMuted': UiSetWorkspaceNotificationMuted,
   'updater.check': UpdaterCheckParams,
-  'updater.download': null,
+  'updater.download': UpdaterDownloadParams,
   'updater.getStatus': null,
   'updater.install': UpdaterInstallParams,
   'updater.restartImpact': null,

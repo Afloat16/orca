@@ -17,6 +17,7 @@ import type {
   UpdateStatus
 } from '../../../shared/updater/update-status-types'
 import type {
+  RemoteServerUpdateDownloadOptions,
   RemoteServerUpdateInstallOptions,
   RemoteServerUpdateInstallResult,
   RemoteServerUpdaterSnapshot,
@@ -122,8 +123,11 @@ export class UpdaterSetup extends UpdaterDownloadInstall {
     return super.checkForRemoteServerUpdate(runtimeId, options)
   }
 
-  downloadRemoteServerUpdate(runtimeId: string): RemoteServerUpdaterSnapshot {
-    return super.downloadRemoteServerUpdate(runtimeId)
+  downloadRemoteServerUpdate(
+    runtimeId: string,
+    options?: RemoteServerUpdateDownloadOptions
+  ): RemoteServerUpdaterSnapshot {
+    return super.downloadRemoteServerUpdate(runtimeId, options)
   }
 
   installRemoteServerUpdate(

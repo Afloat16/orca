@@ -1,13 +1,18 @@
-import type { KnownRuntimeEnvironment } from '../../shared/remote-runtime/host-catalog/runtime-environments'
+import {
+  getPreferredPairingOffer,
+  type KnownRuntimeEnvironment
+} from '../../shared/remote-runtime/host-catalog/runtime-environments'
+import { encodePairingOffer } from '../../shared/remote-runtime/pairing/pairing'
 import {
   REMOTE_SERVER_UPDATE_PINNED_CAPABILITY,
+  REMOTE_SERVER_UPDATE_GUARDED_CAPABILITY,
   type RemoteServerUpdateRestartImpact,
   type RemoteServerUpdaterSnapshot
 } from '../../shared/remote-runtime/host-catalog/remote-server-update'
 import type { RuntimeStatus } from '../../shared/remote-runtime/session-graph/runtime-session-contracts'
 import type { RemoteServerUpdateTransport } from '../../shared/remote-runtime/host-updates/remote-server-update-coordinator'
 import { RuntimeClient } from '../runtime/client'
-import { RuntimeClientError } from '../runtime/connection/types'
+import { RuntimeClientError, RuntimeRpcFailureError } from '../runtime/connection/types'
 import { resolveEnvironment } from '../runtime/pairing/environments'
 
 export function pairedServerUpdateTransport(
@@ -16,7 +21,12 @@ export function pairedServerUpdateTransport(
   targetVersion: string,
   confirmedRestart: boolean
 ) {
-  const client = new RuntimeClient(userDataPath, 15_000, null, environment.id)
+  const client = new RuntimeClient(
+    userDataPath,
+    15_000,
+    encodePairingOffer(getPreferredPairingOffer(environment)),
+    null
+  )
   const pairingRevision = environment.pairingRevision ?? environment.createdAt
   let runtimeId: string | null = null
   let refusal: RuntimeClientError | null = null
@@ -24,7 +34,7 @@ export function pairedServerUpdateTransport(
     refusal = error
     throw error
   }
-  const call = async <T>(method: string, params?: unknown, timeoutMs = 15_000, pinned = false) => {
+  const assertPairingCurrent = async () => {
     const current = await resolveEnvironment(userDataPath, environment.id).catch((error: unknown) =>
       refuse(
         error instanceof RuntimeClientError
@@ -43,33 +53,43 @@ export function pairedServerUpdateTransport(
         )
       )
     }
-    return (
-      await client.call<T>(method, params, {
-        timeoutMs,
-        ...(pinned
-          ? {
-              requestSelection: {
-                paramsForStatus: (value: unknown) => {
-                  if (
-                    !value ||
-                    typeof value !== 'object' ||
-                    !('runtimeId' in value) ||
-                    value.runtimeId !== runtimeId
-                  ) {
-                    refuse(
-                      new RuntimeClientError(
-                        'runtime_environment_changed',
-                        'The server restarted during the update. Check its version before retrying.'
-                      )
+  }
+  const call = async <T>(
+    method: string,
+    params?: unknown,
+    timeoutMs = 15_000,
+    pinned = false,
+    onDispatch?: () => void
+  ) => {
+    await assertPairingCurrent()
+    const response = await client.call<T>(method, params, {
+      timeoutMs,
+      ...(pinned
+        ? {
+            requestSelection: {
+              onDispatch,
+              paramsForStatus: (value: unknown) => {
+                if (
+                  !value ||
+                  typeof value !== 'object' ||
+                  !('runtimeId' in value) ||
+                  value.runtimeId !== runtimeId
+                ) {
+                  refuse(
+                    new RuntimeClientError(
+                      'runtime_environment_changed',
+                      'The server restarted during the update. Check its version before retrying.'
                     )
-                  }
-                  return params
+                  )
                 }
+                return params
               }
             }
-          : {})
-      })
-    ).result
+          }
+        : {})
+    })
+    await assertPairingCurrent()
+    return response.result
   }
   const transport: RemoteServerUpdateTransport = {
     getRuntimeStatus: (_id, timeoutMs) => call<RuntimeStatus>('status.get', undefined, timeoutMs),
@@ -94,7 +114,12 @@ export function pairedServerUpdateTransport(
       return checked
     },
     download: () =>
-      call<RemoteServerUpdaterSnapshot>('updater.download', undefined, undefined, true),
+      call<RemoteServerUpdaterSnapshot>(
+        'updater.download',
+        { expectedVersion: targetVersion },
+        undefined,
+        true
+      ),
     install: async (_id, options) => {
       const impact = await call<RemoteServerUpdateRestartImpact>(
         'updater.restartImpact',
@@ -102,7 +127,13 @@ export function pairedServerUpdateTransport(
         undefined,
         true
       )
-      if (!Array.isArray(impact.chats) || !Array.isArray(impact.terminalPtyIds)) {
+      if (
+        !Array.isArray(impact.chats) ||
+        !Array.isArray(impact.terminalPtyIds) ||
+        !Array.isArray(impact.plainSshTerminals) ||
+        typeof impact.revision !== 'string' ||
+        !/^\d+$/.test(impact.revision)
+      ) {
         throw new RuntimeClientError(
           'remote_update_impact_unavailable',
           'The server could not report what its restart would stop. Update it manually.'
@@ -130,7 +161,52 @@ export function pairedServerUpdateTransport(
           'The staged update no longer matches the requested version.'
         )
       }
-      return call('updater.install', options, undefined, true)
+      let dispatched = false
+      try {
+        return await call(
+          'updater.install',
+          {
+            ...options,
+            restartConsent: {
+              revision: impact.revision,
+              chatSessionIds: confirmedRestart ? impact.chats.map((chat) => chat.sessionId) : [],
+              terminalPtyIds: confirmedRestart ? impact.terminalPtyIds : [],
+              plainSshTargetIds: confirmedRestart
+                ? impact.plainSshTerminals.map((terminal) => terminal.targetId)
+                : []
+            }
+          },
+          undefined,
+          true,
+          () => {
+            dispatched = true
+          }
+        )
+      } catch (error) {
+        if (
+          !refusal &&
+          error instanceof RuntimeRpcFailureError &&
+          error.code === 'remote_update_restart_impact_changed'
+        ) {
+          refuse(
+            new RuntimeClientError(
+              'remote_server_update_deferred',
+              'Restart deferred because work changed after its impact was checked. Check the server before retrying.',
+              { environmentId: environment.id, outcome: 'deferred', targetVersion }
+            )
+          )
+        }
+        if (!refusal && dispatched && !(error instanceof RuntimeRpcFailureError)) {
+          refuse(
+            new RuntimeClientError(
+              'remote_server_update_unconfirmed',
+              'The install reply was not received. The server may still update. Check its version before retrying.',
+              { environmentId: environment.id, outcome: 'unconfirmed', targetVersion }
+            )
+          )
+        }
+        throw error
+      }
     },
     wait: async (milliseconds) => {
       if (refusal) {
@@ -143,10 +219,15 @@ export function pairedServerUpdateTransport(
   return {
     transport,
     pin: (status: RuntimeStatus) => {
-      if (!status.capabilities?.includes(REMOTE_SERVER_UPDATE_PINNED_CAPABILITY)) {
+      if (
+        !status.capabilities?.includes(REMOTE_SERVER_UPDATE_PINNED_CAPABILITY) ||
+        !status.capabilities?.includes(REMOTE_SERVER_UPDATE_GUARDED_CAPABILITY)
+      ) {
         throw new RuntimeClientError(
           'incompatible_runtime',
-          'This paired server cannot install an exact requested version. Update Orca there manually first.'
+          status.hostPlatform === 'darwin'
+            ? 'macOS server updates can restart other Orca profiles. Update Orca locally on that server.'
+            : 'This paired server cannot enforce the requested version and restart consent. Update Orca there manually first.'
         )
       }
       runtimeId = status.runtimeId

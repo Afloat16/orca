@@ -79,8 +79,7 @@ import { WORKTREE_CREATE_MIN_RETENTION_MS } from '../workspaces/creation/worktre
 
 import { MACHINE_NAME_PUBLISH_WAIT_MS } from './platform-probe/runtime-machine-name'
 import { getManagedServerActions } from './management/managed-server-actions-registry'
-import { isRemoteServerUpdaterConfigured } from './management/remote-server-updater'
-import * as update from '../../../shared/remote-runtime/host-catalog/remote-server-update'
+import * as updater from './management/remote-server-updater'
 import { getRecipeVmWaker } from '../workspaces/sleep/recipe-vm-waker-registry'
 import { HOST_RECIPE_VM_WAKE_CAPABILITY } from '../../../shared/remote-runtime/recipe-vm-wake'
 import {
@@ -126,7 +125,7 @@ export abstract class OrcaRuntimeWithGetStatus extends RuntimeWorkspaceChangeEve
     const disableAuthSessionTabs =
       process.env.ORCA_E2E_DISABLE_AUTHORITATIVE_SESSION_TABS_INVENTORY === '1'
     const durablePromptDelivery = supportsDurableTerminalPromptDelivery()
-    const remoteUpdater = isRemoteServerUpdaterConfigured()
+    const updateCapabilities = updater.remoteUpdaterCapabilityMask()
     const hasUsageRateLimits = this.getUsageRateLimits() !== null
     const hostAccountSignIn = hostAccountSignInRunsOn(process.platform)
     const hasBrowserIdentity =
@@ -162,7 +161,7 @@ export abstract class OrcaRuntimeWithGetStatus extends RuntimeWorkspaceChangeEve
       (disablePairedParking ? 1 << 7 : 0) |
       (disableAuthSessionTabs ? 1 << 8 : 0) |
       (durablePromptDelivery ? 1 << 9 : 0) |
-      (remoteUpdater ? 1 << 10 : 0) |
+      (updateCapabilities << 27) |
       (hasUsageRateLimits ? 1 << 11 : 0) |
       (hostAccountSignIn ? 1 << 12 : 0) |
       (hasBrowserIdentity ? 1 << 13 : 0) |
@@ -208,8 +207,7 @@ export abstract class OrcaRuntimeWithGetStatus extends RuntimeWorkspaceChangeEve
           (!disableAuthSessionTabs ||
             capability !== SESSION_TABS_AUTHORITATIVE_INVENTORY_RUNTIME_CAPABILITY) &&
           (capability !== TERMINAL_PROMPT_DELIVERY_RUNTIME_CAPABILITY || durablePromptDelivery) &&
-          (capability !== update.REMOTE_SERVER_UPDATE_CAPABILITY || remoteUpdater) &&
-          (capability !== update.REMOTE_SERVER_UPDATE_PINNED_CAPABILITY || remoteUpdater) &&
+          updater.allowsRemoteUpdaterCapability(capability, updateCapabilities) &&
           // Only hosts running their own usage poller can consume saved keys or spend Claude resets.
           (hasUsageRateLimits || !USAGE_POLLER_REQUIRED_CAPABILITIES.has(capability)) &&
           (capability !== MOBILE_HOST_ACCOUNT_SIGN_IN_RUNTIME_CAPABILITY || hostAccountSignIn)

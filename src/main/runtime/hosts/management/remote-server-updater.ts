@@ -1,5 +1,11 @@
+import {
+  REMOTE_SERVER_UPDATE_CAPABILITY,
+  REMOTE_SERVER_UPDATE_PINNED_CAPABILITY,
+  REMOTE_SERVER_UPDATE_GUARDED_CAPABILITY
+} from '../../../../shared/remote-runtime/host-catalog/remote-server-update'
 import type {
   RemoteServerUpdateInstallMode,
+  RemoteServerUpdateDownloadOptions,
   RemoteServerUpdateInstallOptions,
   RemoteServerUpdateInstallResult,
   RemoteServerUpdaterSnapshot
@@ -9,12 +15,16 @@ import type { UpdateCheckOptions } from '../../../../shared/updater/update-statu
 type MaybePromise<T> = T | Promise<T>
 
 type RemoteServerUpdaterAdapter = {
+  guardedUpdates?: true
   getSnapshot: (runtimeId: string) => MaybePromise<RemoteServerUpdaterSnapshot>
   check: (
     runtimeId: string,
     options?: UpdateCheckOptions
   ) => MaybePromise<RemoteServerUpdaterSnapshot>
-  download: (runtimeId: string) => MaybePromise<RemoteServerUpdaterSnapshot>
+  download: (
+    runtimeId: string,
+    options?: RemoteServerUpdateDownloadOptions
+  ) => MaybePromise<RemoteServerUpdaterSnapshot>
   install: (
     runtimeId: string,
     options?: RemoteServerUpdateInstallOptions
@@ -71,6 +81,10 @@ export function isRemoteServerUpdaterConfigured(): boolean {
   return configured
 }
 
+export function supportsGuardedRemoteServerUpdates(): boolean {
+  return configured && adapter.guardedUpdates === true
+}
+
 // Why: status.get and updater.getStatus await this; an updater that fails to load (#53031) must degrade to unavailable, not fail them.
 export async function getRemoteServerUpdaterSnapshot(
   runtimeId: string
@@ -95,14 +109,33 @@ export async function checkRemoteServerUpdater(
 }
 
 export async function downloadRemoteServerUpdater(
-  runtimeId: string
+  runtimeId: string,
+  options?: RemoteServerUpdateDownloadOptions
 ): Promise<RemoteServerUpdaterSnapshot> {
-  return await adapter.download(runtimeId)
+  if (options?.expectedVersion !== undefined && !supportsGuardedRemoteServerUpdates()) {
+    throw new Error('remote_update_restart_consent_unsupported')
+  }
+  return options ? await adapter.download(runtimeId, options) : await adapter.download(runtimeId)
 }
 
 export async function installRemoteServerUpdater(
   runtimeId: string,
   options?: RemoteServerUpdateInstallOptions
 ): Promise<RemoteServerUpdateInstallResult> {
+  if (options?.restartConsent && !supportsGuardedRemoteServerUpdates()) {
+    throw new Error('remote_update_restart_consent_unsupported')
+  }
   return options ? await adapter.install(runtimeId, options) : await adapter.install(runtimeId)
+}
+
+export function remoteUpdaterCapabilityMask(): number {
+  return configured ? (supportsGuardedRemoteServerUpdates() ? 3 : 1) : 0
+}
+
+export function allowsRemoteUpdaterCapability(capability: string, mask: number): boolean {
+  return (
+    (capability !== REMOTE_SERVER_UPDATE_CAPABILITY || mask > 0) &&
+    (capability !== REMOTE_SERVER_UPDATE_PINNED_CAPABILITY || mask > 0) &&
+    (capability !== REMOTE_SERVER_UPDATE_GUARDED_CAPABILITY || mask === 3)
+  )
 }

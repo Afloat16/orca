@@ -1,3 +1,4 @@
+import * as updateRestart from '../../../updater/lifecycle/update-restart-work-admission'
 import type { RemoteServerUpdateRestartImpact } from '../../../../shared/remote-runtime/host-catalog/remote-server-update'
 import { inProcessTerminalPtyIds } from '../../../ipc/pty/provider/kill-all'
 import { getStructuredAgentSessionHost } from '../../../native-chat/agent-session-wire/host/structured-agent-session-registry'
@@ -6,8 +7,16 @@ import { getSshTargetRegistryStore } from '../../../ssh/targets/ssh-target-regis
 
 /** Names what an update restart would stop, using quit's own keep-or-stop rule. Reads memory only. */
 export function readUpdateRestartImpact(): RemoteServerUpdateRestartImpact {
+  const chats = getStructuredAgentSessionHost()?.reads.agentsStoppedByQuit() ?? []
+  const reported = new Set(chats.map((chat) => chat.sessionId))
+  for (const sessionId of updateRestart.pendingUpdateRestartNativeSessionIds()) {
+    if (!reported.has(sessionId)) {
+      chats.push({ sessionId, agent: null, worktreeId: null, title: null })
+    }
+  }
   return {
-    chats: getStructuredAgentSessionHost()?.reads.agentsStoppedByQuit() ?? [],
+    revision: updateRestart.updateRestartWorkRevision(),
+    chats,
     // Clients already hold terminal.list rows, so ids suffice; daemon terminals survive and aren't here.
     terminalPtyIds: inProcessTerminalPtyIds(),
     // Not in terminal.list and never restored, so they are named here.

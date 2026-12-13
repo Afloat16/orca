@@ -1,3 +1,7 @@
+import {
+  admitUpdateRestartWork,
+  UPDATE_RESTART_WORK_CLOSED_MESSAGE
+} from '../../updater/lifecycle/update-restart-work-admission'
 import type { PtySpawnResult } from '../pty/spawn-result'
 import {
   pendingLocalPtySpawns,
@@ -28,6 +32,9 @@ export async function runCancelableLocalPtySpawn<T>(
   id: string,
   operation: (throwIfCanceled: () => void, signal: AbortSignal) => Promise<T>
 ): Promise<T> {
+  if (!admitUpdateRestartWork()) {
+    throw new Error(UPDATE_RESTART_WORK_CLOSED_MESSAGE)
+  }
   const cancellation = new AbortController()
   const pendingSpawn: PendingLocalPtySpawn = { cancellation }
   const pending = pendingLocalPtySpawns.get(id) ?? new Set()

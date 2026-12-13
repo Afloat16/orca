@@ -7,6 +7,7 @@ import type {
   UpdateStatus
 } from '../../shared/updater/update-status-types'
 import type {
+  RemoteServerUpdateDownloadOptions,
   RemoteServerUpdateInstallOptions,
   RemoteServerUpdateInstallResult,
   RemoteServerUpdaterSnapshot,
@@ -52,8 +53,11 @@ export function checkForRemoteServerUpdate(
   return updater.checkForRemoteServerUpdate(runtimeId, options)
 }
 
-export function downloadRemoteServerUpdate(runtimeId: string): RemoteServerUpdaterSnapshot {
-  return updater.downloadRemoteServerUpdate(runtimeId)
+export function downloadRemoteServerUpdate(
+  runtimeId: string,
+  options?: RemoteServerUpdateDownloadOptions
+): RemoteServerUpdaterSnapshot {
+  return updater.downloadRemoteServerUpdate(runtimeId, options)
 }
 
 export function installRemoteServerUpdate(

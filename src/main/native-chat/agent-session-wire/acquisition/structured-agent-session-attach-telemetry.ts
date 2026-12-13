@@ -1,3 +1,8 @@
+import {
+  type AgentSessionCreatePhaseRecorder,
+  addAgentSessionCreatePhaseAttributes,
+  withAgentSessionSpan
+} from '../../../observability/agent-session-instrumentation'
 import type {
   StructuredAgentSessionAttachContext,
   StructuredAgentSessionAttachOptions
@@ -38,4 +43,25 @@ export async function readAttachTelemetryCaller(
     }
   }
   return telemetryCaller
+}
+
+export function withAttachCreatePhases<T>(
+  creating: boolean,
+  run: (recordPhase?: AgentSessionCreatePhaseRecorder) => Promise<T>
+): Promise<T> {
+  if (!creating) {
+    return run()
+  }
+  return withAgentSessionSpan(async (span) => {
+    const startedAtMs = Date.now()
+    const phases: Parameters<AgentSessionCreatePhaseRecorder>[0][] = []
+    try {
+      return await run((timing) => phases.push(timing))
+    } finally {
+      addAgentSessionCreatePhaseAttributes(span, {
+        totalDurationMs: Math.max(0, Date.now() - startedAtMs),
+        phases
+      })
+    }
+  })
 }

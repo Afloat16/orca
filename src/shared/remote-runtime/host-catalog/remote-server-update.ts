@@ -5,6 +5,8 @@ export const REMOTE_SERVER_UPDATE_CAPABILITY = 'updater.remote-control.v1' as co
 export const REMOTE_SERVER_UPDATE_MOBILE_CAPABILITY = 'updater.mobile.v1' as const
 // The host accepts targetTag on updater.check and verifies expectedVersion atomically on updater.install.
 export const REMOTE_SERVER_UPDATE_PINNED_CAPABILITY = 'updater.pinned-version.v1' as const
+// Download versions and restart consent are enforced by the host through installation.
+export const REMOTE_SERVER_UPDATE_GUARDED_CAPABILITY = 'updater.guarded-install.v1' as const
 
 export type RemoteServerUpdateInstallMode =
   | 'interactive'
@@ -24,8 +26,19 @@ export type RemoteServerUpdateSupport = {
     | 'disabled-by-host-policy'
 }
 
-export type RemoteServerUpdateInstallOptions = {
+export type RemoteServerUpdateDownloadOptions = {
   expectedVersion?: string
+}
+
+export type RemoteServerUpdateRestartConsent = {
+  revision: string
+  chatSessionIds: string[]
+  terminalPtyIds: string[]
+  plainSshTargetIds: string[]
+}
+
+export type RemoteServerUpdateInstallOptions = RemoteServerUpdateDownloadOptions & {
+  restartConsent?: RemoteServerUpdateRestartConsent
 }
 
 /** The pinned-install check every host applies: a supplied version must be both the offered and the staged one. */
@@ -63,6 +76,8 @@ export type RemoteServerUpdateInstallResult = {
 
 /** What restarting this host for an update would stop; its other agents and terminals keep running. */
 export type RemoteServerUpdateRestartImpact = {
+  /** Changes on every new restart-sensitive start; absent from older hosts. */
+  revision?: string
   /** Chats whose agent runs inside the app (always on Windows) or is still starting; each offers a resume afterwards. */
   chats: RemoteServerUpdateStoppedChat[]
   /** `terminal.list` ptyIds the terminal daemon doesn't hold, including spawns in flight; their shells end. */
