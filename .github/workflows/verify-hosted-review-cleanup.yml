@@ -1,0 +1,261 @@
+name: Verify hosted review cleanup integration
+on:
+  push:
+    branches: [validate/gitea-hosted-evidence-67050-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: '0a4ecafdd3a5eed7ec19f9938d8f8dd44c399feb'
+      SOURCE_PARENT: 'b7701f426598a859ecaca1ddc0352ddd4bdfe15a'
+      COUNTERFACTUAL_BASE: b9aefcd04326589f2f9d01a5e5a59bb5ed4dc9bd
+      SOURCE_TREE: '010c6dfaeee6c67a503511d758c5c07517406bca'
+      BASE_SHA: d2979b397d862592ada789fef17dcc5b0b1518fe
+    steps:
+      - name: Checkout exact production source
+        uses: actions/checkout@v6
+        with:
+          ref: '0a4ecafdd3a5eed7ec19f9938d8f8dd44c399feb'
+          fetch-depth: 12
+          persist-credentials: false
+      - name: Verify immutable source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$SOURCE_PARENT"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git diff --exit-code
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Exercise hosted evidence, guarded removal and restart regressions
+        run: |
+          pnpm test src/main/workspaces/cleanup/workspace-cleanup-gitea-review.test.ts src/main/workspaces/cleanup/workspace-cleanup-gitea-expiry.test.ts src/main/workspaces/cleanup/workspace-cleanup-gitea-backfill.test.ts src/main/workspaces/cleanup/workspace-cleanup-progress.test.ts src/shared/workspace-attachments/gitea-subpath-reference.test.ts --maxWorkers=2 | tee "$RUNNER_TEMP/hosted-cleanup-tests.log"
+      - name: Check changed behavior against complete previous production source
+        env:
+          PRODUCTION_CHANGES: '[{"path":"src/main/ipc/workspace-cleanup/workspace-cleanup-candidate.ts","status":"modified"},{"path":"src/main/ipc/workspace-cleanup/workspace-cleanup-evidence-entry.ts","status":"modified"},{"path":"src/main/ipc/workspace-cleanup/workspace-cleanup-git-evidence-reuse-types.ts","status":"modified"},{"path":"src/main/ipc/workspace-cleanup/workspace-cleanup-git-evidence-reuse.ts","status":"modified"},{"path":"src/main/ipc/workspace-cleanup/workspace-cleanup-git-evidence-types.ts","status":"modified"},{"path":"src/main/ipc/workspace-cleanup/workspace-cleanup-git-evidence.ts","status":"modified"},{"path":"src/main/ipc/workspace-cleanup/workspace-cleanup-hosted-review.ts","status":"added"},{"path":"src/main/ipc/workspace-cleanup/workspace-cleanup-merge-evidence.ts","status":"modified"},{"path":"src/main/ipc/workspace-cleanup/workspace-cleanup-progress-emitter.ts","status":"modified"},{"path":"src/main/ipc/workspace-cleanup/workspace-cleanup-scan-bot-holds-pass.ts","status":"modified"},{"path":"src/main/ipc/workspace-cleanup/workspace-cleanup-scan-bot-holds.ts","status":"modified"},{"path":"src/main/ipc/workspace-cleanup/workspace-cleanup-scan.ts","status":"modified"},{"path":"src/main/workspaces/cleanup/workspace-cleanup-bot-evidence-collection.ts","status":"modified"},{"path":"src/main/workspaces/cleanup/workspace-cleanup-bot-holds.ts","status":"modified"},{"path":"src/main/workspaces/cleanup/workspace-cleanup-bot-item-holds.ts","status":"modified"},{"path":"src/main/workspaces/cleanup/workspace-cleanup-bot-review-holds.ts","status":"modified"},{"path":"src/main/workspaces/cleanup/workspace-cleanup-checked-deletion.ts","status":"modified"},{"path":"src/main/workspaces/cleanup/workspace-cleanup-gitea-backfill.ts","status":"deleted"},{"path":"src/main/workspaces/cleanup/workspace-cleanup-gitea-review.ts","status":"deleted"},{"path":"src/main/workspaces/cleanup/workspace-cleanup-removal-proof.ts","status":"added"},{"path":"src/main/workspaces/cleanup/workspace-cleanup-run-evidence.ts","status":"modified"},{"path":"src/main/workspaces/cleanup/workspace-cleanup-workspace.ts","status":"modified"},{"path":"src/shared/workspace-attachments/workspace-reference-identity.ts","status":"modified"},{"path":"src/shared/workspace-cleanup/workspace-cleanup-candidate-fields.ts","status":"modified"},{"path":"src/shared/workspace-cleanup/workspace-cleanup.ts","status":"modified"}]'
+        run: |
+          restore_source() {
+            node <<'JS'
+          const fs = require('node:fs')
+          const path = require('node:path')
+          const { execFileSync } = require('node:child_process')
+          for (const item of JSON.parse(process.env.PRODUCTION_CHANGES)) {
+            if (item.status === 'deleted') fs.rmSync(item.path, { force: true })
+            else {
+              fs.mkdirSync(path.dirname(item.path), { recursive: true })
+              fs.writeFileSync(item.path, execFileSync('git', ['show', `${process.env.SOURCE_SHA}:${item.path}`]))
+            }
+          }
+          JS
+          }
+          trap restore_source EXIT
+          node <<'JS'
+          const fs = require('node:fs')
+          const path = require('node:path')
+          const { execFileSync } = require('node:child_process')
+          for (const item of JSON.parse(process.env.PRODUCTION_CHANGES)) {
+            if (item.status === 'added') fs.rmSync(item.path, { force: true })
+            else {
+              fs.mkdirSync(path.dirname(item.path), { recursive: true })
+              fs.writeFileSync(item.path, execFileSync('git', ['show', `${process.env.COUNTERFACTUAL_BASE}:${item.path}`]))
+            }
+          }
+          JS
+          set +e
+          pnpm test src/main/workspaces/cleanup/workspace-cleanup-gitea-review.test.ts src/main/workspaces/cleanup/workspace-cleanup-gitea-expiry.test.ts --maxWorkers=2 --testNamePattern='^(offers a Forgejo squash merge through the host scan and runner only while it contains live HEAD|keeps secondary reviews and unavailable provider reads even after a merged result was reused|keeps the Git ancestry fallback offline even with a cold number-only Gitea link|keeps a bot checkout and its branch when its review is closed without merging|keeps old bot work added after the merged review head)$' --reporter=json --outputFile="$RUNNER_TEMP/hosted-cleanup-baseline.json" > "$RUNNER_TEMP/hosted-cleanup-baseline.log" 2>&1
+          result=$?
+          set -e
+          restore_source
+          trap - EXIT
+          git diff --exit-code
+          test "$result" != 0
+          node <<'JS'
+          const fs = require('node:fs')
+          const report = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/hosted-cleanup-baseline.json', 'utf8'))
+          const assertions = report.testResults.flatMap(s => s.assertionResults)
+          const failures = assertions.filter(t => t.status === 'failed')
+          const expected = [
+            'keeps the Git ancestry fallback offline even with a cold number-only Gitea link',
+            'keeps a bot checkout and its branch when its review is closed without merging',
+            'keeps old bot work added after the merged review head'
+          ]
+          const controls = [
+            'offers a Forgejo squash merge through the host scan and runner only while it contains live HEAD',
+            'keeps secondary reviews and unavailable provider reads even after a merged result was reused'
+          ]
+          if (report.numFailedTests !== 3 || report.numPassedTests !== 2 || failures.length !== 3 ||
+              (report.numRuntimeErrorTestSuites ?? 0) !== 0 ||
+              expected.some(name => !failures.some(t => t.fullName === name && t.failureMessages.some(m => m.includes('AssertionError')))) ||
+              controls.some(name => !assertions.some(t => t.fullName === name && t.status === 'passed'))) {
+            throw new Error(JSON.stringify(report))
+          }
+          console.log('Three changed behavior contracts fail at assertions on complete b9 production; both existing behavior controls pass. Closed-but-unmerged retention is an intentional scope reduction.')
+          JS
+      - name: Check the Gitea subpath parser regression against its previous implementation
+        run: |
+          file=src/shared/workspace-attachments/workspace-reference-identity.ts
+          restore_parser() { git show "$SOURCE_SHA:$file" > "$file"; }
+          trap restore_parser EXIT
+          git show "$COUNTERFACTUAL_BASE:$file" > "$file"
+          set +e
+          pnpm test src/shared/workspace-attachments/gitea-subpath-reference.test.ts --maxWorkers=2 --reporter=json --outputFile="$RUNNER_TEMP/hosted-cleanup-parser-baseline.json" > "$RUNNER_TEMP/hosted-cleanup-parser-baseline.log" 2>&1
+          result=$?
+          set -e
+          restore_parser
+          trap - EXIT
+          git diff --exit-code
+          test "$result" != 0
+          node <<'JS'
+          const fs = require('node:fs')
+          const report = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/hosted-cleanup-parser-baseline.json', 'utf8'))
+          const failures = report.testResults.flatMap(s => s.assertionResults).filter(t => t.status === 'failed')
+          if (report.numFailedTests !== 1 || report.numPassedTests !== 0 || failures.length !== 1 ||
+              (report.numRuntimeErrorTestSuites ?? 0) !== 0 || failures[0].fullName !== 'round-trips a Gitea subpath review without crossing its port, base path or provider' ||
+              !failures[0].failureMessages.some(m => m.includes('Unsupported reference URL. Use a PR, MR or issue URL with an identifiable provider route.'))) {
+            throw new Error(JSON.stringify(report))
+          }
+          console.log('The Gitea subpath roundtrip test fails on the b9 parser\'s real unsupported-reference rejection; exact candidate parser restored afterward.')
+          JS
+      - name: Check queued deletion guards against previous source
+        env:
+          GUARD_BASE: '0955ce40153a810d5605a80264883e7f33c3a975'
+          GUARD_PRODUCTION_CHANGES: '[{"path":"src/main/workspaces/cleanup/workspace-cleanup-checked-deletion.ts","status":"modified"},{"path":"src/main/workspaces/cleanup/workspace-cleanup-removal-proof.ts","status":"added"}]'
+          GUARD_TEST_PATHS: 'src/main/workspaces/cleanup/workspace-cleanup-gitea-expiry.test.ts'
+          GUARD_CASES: '["keeps a merged bot checkout when a secondary review is attached during its lifecycle wait","keeps a merged bot checkout when HEAD changes during its lifecycle wait"]'
+          GUARD_TEST_PATTERN: '^(keeps a merged bot checkout when a secondary review is attached during its lifecycle wait|keeps a merged bot checkout when HEAD changes during its lifecycle wait)$'
+        run: |
+          git merge-base --is-ancestor "$GUARD_BASE" "$SOURCE_SHA"
+          restore_guard() {
+            node <<'JS'
+          const fs = require('node:fs')
+          const path = require('node:path')
+          const { execFileSync } = require('node:child_process')
+          for (const item of JSON.parse(process.env.GUARD_PRODUCTION_CHANGES)) {
+            if (item.status === 'deleted') fs.rmSync(item.path, { force: true })
+            else {
+              fs.mkdirSync(path.dirname(item.path), { recursive: true })
+              fs.writeFileSync(item.path, execFileSync('git', ['show', process.env.SOURCE_SHA + ':' + item.path]))
+            }
+          }
+          JS
+          }
+          trap restore_guard EXIT
+          node <<'JS'
+          const fs = require('node:fs')
+          const path = require('node:path')
+          const { execFileSync } = require('node:child_process')
+          for (const item of JSON.parse(process.env.GUARD_PRODUCTION_CHANGES)) {
+            if (item.status === 'added') fs.rmSync(item.path, { force: true })
+            else {
+              fs.mkdirSync(path.dirname(item.path), { recursive: true })
+              fs.writeFileSync(item.path, execFileSync('git', ['show', process.env.GUARD_BASE + ':' + item.path]))
+            }
+          }
+          JS
+          read -r -a guard_test_paths <<< "$GUARD_TEST_PATHS"
+          set +e
+          pnpm test "${guard_test_paths[@]}" --maxWorkers=2 --testNamePattern="$GUARD_TEST_PATTERN" --reporter=json --outputFile="$RUNNER_TEMP/hosted-cleanup-queued-guard-baseline.json" > "$RUNNER_TEMP/hosted-cleanup-queued-guard-baseline.log" 2>&1
+          baseline_status=$?
+          set -e
+          test "$baseline_status" -ne 0
+          node <<'JS'
+          const fs = require('node:fs')
+          const report = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/hosted-cleanup-queued-guard-baseline.json', 'utf8'))
+          const failures = report.testResults.flatMap(s => s.assertionResults).filter(t => t.status === 'failed')
+          const expected = JSON.parse(process.env.GUARD_CASES)
+          if (report.numFailedTests !== expected.length || report.numPassedTests !== 0 || failures.length !== expected.length ||
+              (report.numRuntimeErrorTestSuites ?? 0) !== 0 ||
+              expected.some(name => !failures.some(test => test.fullName === name && test.failureMessages.some(message => message.includes('AssertionError'))))) {
+            throw new Error(JSON.stringify(report))
+          }
+          console.log(`${expected.length} queued deletion regressions fail at their expected behavior assertions with the complete previous production guard; exact candidate production restored afterward.`)
+          JS
+          restore_guard
+          trap - EXIT
+          git diff --exit-code
+      - name: Run original required changed-code gate
+        if: runner.os == 'Linux'
+        run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=1 --timeout=20 | tee "$RUNNER_TEMP/hosted-cleanup-changed-gate.log"
+      - name: Exercise existing cleanup controls
+        if: runner.os == 'Linux'
+        run: pnpm test src/main/ipc/workspace-cleanup/workspace-cleanup-pr-backfill.test.ts src/main/ipc/workspace-cleanup/workspace-cleanup-git-evidence-reuse.test.ts src/main/workspaces/cleanup/workspace-cleanup-squash-merged-branch.test.ts src/main/workspaces/cleanup/workspace-cleanup-bot-safety-holds.test.ts src/main/workspaces/cleanup/workspace-cleanup-bot-recheck-invariants.test.ts src/main/workspaces/cleanup/workspace-cleanup-terminal-recheck.test.ts --maxWorkers=2 | tee "$RUNNER_TEMP/hosted-cleanup-controls.log"
+      - name: Execute the unmodified pre-commit hook
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name "Orca validation"
+          git config user.email "validation@example.invalid"
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: validate hosted review cleanup integration" | tee "$RUNNER_TEMP/hosted-cleanup-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Capture formatter diagnostics from a separate copy after failure
+        if: failure() && runner.os == 'Linux'
+        env:
+          CHANGED_FILES: '["src/main/ipc/workspace-cleanup/workspace-cleanup-candidate.ts","src/main/ipc/workspace-cleanup/workspace-cleanup-evidence-entry.ts","src/main/ipc/workspace-cleanup/workspace-cleanup-git-evidence-reuse-types.ts","src/main/ipc/workspace-cleanup/workspace-cleanup-git-evidence-reuse.ts","src/main/ipc/workspace-cleanup/workspace-cleanup-git-evidence-types.ts","src/main/ipc/workspace-cleanup/workspace-cleanup-git-evidence.ts","src/main/ipc/workspace-cleanup/workspace-cleanup-hosted-review.ts","src/main/ipc/workspace-cleanup/workspace-cleanup-merge-evidence.ts","src/main/ipc/workspace-cleanup/workspace-cleanup-progress-emitter.ts","src/main/ipc/workspace-cleanup/workspace-cleanup-scan-bot-holds-pass.ts","src/main/ipc/workspace-cleanup/workspace-cleanup-scan-bot-holds.ts","src/main/ipc/workspace-cleanup/workspace-cleanup-scan.ts","src/main/workspaces/cleanup/workspace-cleanup-bot-evidence-collection.ts","src/main/workspaces/cleanup/workspace-cleanup-bot-holds.ts","src/main/workspaces/cleanup/workspace-cleanup-bot-item-holds.ts","src/main/workspaces/cleanup/workspace-cleanup-bot-review-holds.ts","src/main/workspaces/cleanup/workspace-cleanup-checked-deletion.ts","src/main/workspaces/cleanup/workspace-cleanup-gitea-backfill.test.ts","src/main/workspaces/cleanup/workspace-cleanup-gitea-expiry.test.ts","src/main/workspaces/cleanup/workspace-cleanup-gitea-review.test.ts","src/main/workspaces/cleanup/workspace-cleanup-gitea.test-fixture.ts","src/main/workspaces/cleanup/workspace-cleanup-progress.test.ts","src/main/workspaces/cleanup/workspace-cleanup-removal-proof.ts","src/main/workspaces/cleanup/workspace-cleanup-run-evidence.ts","src/main/workspaces/cleanup/workspace-cleanup-workspace.ts","src/shared/workspace-attachments/gitea-subpath-reference.test.ts","src/shared/workspace-attachments/workspace-reference-identity.ts","src/shared/workspace-cleanup/workspace-cleanup-candidate-fields.ts","src/shared/workspace-cleanup/workspace-cleanup.ts"]'
+        run: |
+          node <<'JS'
+          const fs = require('node:fs')
+          const path = require('node:path')
+          const { execFileSync } = require('node:child_process')
+          const root = path.join(process.env.RUNNER_TEMP, 'hosted-cleanup-format-copy')
+          const originals = new Map()
+          const files = JSON.parse(process.env.CHANGED_FILES)
+          for (const file of files) {
+            const content = execFileSync('git', ['show', `${process.env.SOURCE_SHA}:${file}`], { encoding: 'utf8' })
+            originals.set(file, content)
+            fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
+            fs.writeFileSync(path.join(root, file), content)
+          }
+          execFileSync('pnpm', ['exec', 'oxfmt', '--write', '--config', '.oxfmtrc.json', ...files.map(file => path.join(root, file))], { stdio: 'inherit' })
+          const changes = files.flatMap(file => {
+            const content = fs.readFileSync(path.join(root, file), 'utf8')
+            return content === originals.get(file) ? [] : [{ path: file, content }]
+          })
+          const evidence = JSON.stringify({ source: process.env.SOURCE_SHA, changes })
+          fs.writeFileSync(path.join(process.env.RUNNER_TEMP, 'hosted-cleanup-format.json'), evidence)
+          console.log('FORMAT_REPAIR_JSON=' + evidence)
+          JS
+      - name: Verify unchanged production source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: hosted-cleanup-${{ runner.os }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/hosted-cleanup-*.log
+            ${{ runner.temp }}/hosted-cleanup-*.json
