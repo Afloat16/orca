@@ -1,0 +1,110 @@
+name: Verify bot chat fork source identity
+on:
+  push:
+    branches: [validate/bot-chat-fork-source-60515-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: 64ed62ce68e7fa7b74318c4fb694cc1e8215773e
+      SOURCE_TREE: 31709af513665386ab5d68914750ee40b826567f
+      BASE_SHA: 088a768705e963c83ff23fbd18704c238f75be2f
+    steps:
+      - name: Checkout validation branch
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Preserve diagnostics and select exact production source
+        run: |
+          cp .github/validation/bot-chat-fork-source.test.ts "$RUNNER_TEMP/bot-chat-fork-source.test.ts"
+          cp .github/validation/bot-chat-fork-cli-proof.mjs "$RUNNER_TEMP/bot-chat-fork-cli-proof.mjs"
+          git checkout --detach "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git merge-base --is-ancestor "$BASE_SHA" "$SOURCE_SHA"
+          git diff --exit-code
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Run original changed-code gate
+        if: runner.os == 'Linux'
+        run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/fork-list-gate.log"
+      - name: Run existing fork, bot tree and canonical lineage cases
+        run: |
+          pnpm test \
+            src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-switch-fork.test.ts \
+            src/main/bots/bot-chat-tree-base.test.ts \
+            src/main/bots/bot-chat-tree-host.test.ts \
+            src/main/runtime/agent-session/records/agent-session-record-lineage.test.ts \
+            --maxWorkers=2 | tee "$RUNNER_TEMP/fork-list-existing.log"
+      - name: Execute the original pre-commit hook
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name "Orca validation"
+          git config user.email "validation@example.invalid"
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: validate bot chat fork source identity" | tee "$RUNNER_TEMP/fork-list-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Exercise actual SQLite fork, bots.chats RPC and CLI output
+        run: |
+          cp "$RUNNER_TEMP/bot-chat-fork-source.test.ts" src/main/runtime/rpc/methods/bots-chats-fork-validation.test.ts
+          ORCA_FORK_EVIDENCE="$RUNNER_TEMP/fork-list-after.json" pnpm test src/main/runtime/rpc/methods/bots-chats-fork-validation.test.ts --maxWorkers=2 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/fork-list-after-tests.json" | tee "$RUNNER_TEMP/fork-list-after.log"
+      - name: Prove the same real fork has no source identity on the base
+        run: |
+          files=(src/main/runtime/rpc/methods/bots-chats.ts src/cli/bots/bot-chats-format.ts src/shared/bots/bot-chat-row.ts)
+          trap 'git restore --source="$SOURCE_SHA" --staged --worktree -- "${files[@]}"; rm -f src/main/runtime/rpc/methods/bots-chats-fork-validation.test.ts' EXIT
+          git restore --source="$BASE_SHA" --staged --worktree -- "${files[@]}"
+          set +e
+          ORCA_FORK_EVIDENCE="$RUNNER_TEMP/fork-list-before.json" pnpm test src/main/runtime/rpc/methods/bots-chats-fork-validation.test.ts --maxWorkers=2 --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/fork-list-before-tests.json" 2>&1 | tee "$RUNNER_TEMP/fork-list-before.log"
+          suite_exit=${PIPESTATUS[0]}
+          set -e
+          test "$suite_exit" -eq 1
+          node -e 'const fs=require("node:fs"); const r=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+"/fork-list-before-tests.json","utf8")); const f=r.testResults.flatMap(x=>x.assertionResults).filter(x=>x.status==="failed"); if(r.numTotalTests!==1||r.numFailedTests!==1||f.length!==1||!f[0].failureMessages.some(m=>m.includes("expected undefined to be")))throw Error(JSON.stringify(r)); console.log("Original code loses the persisted fork source in bots.chats.")'
+      - name: Compare output and capture the actual CLI before and after
+        if: runner.os == 'Linux'
+        run: node "$RUNNER_TEMP/bot-chat-fork-cli-proof.mjs"
+      - name: Verify unchanged production source
+        if: always()
+        run: |
+          rm -f src/main/runtime/rpc/methods/bots-chats-fork-validation.test.ts
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bot-chat-fork-source-${{ runner.os }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/fork-list-*.log
+            ${{ runner.temp }}/fork-list-*.json
+            ${{ runner.temp }}/fork-list-*.png
