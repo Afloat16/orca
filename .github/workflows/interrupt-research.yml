@@ -1,0 +1,54 @@
+name: Investigate Windows startup interrupt 60897
+on:
+  push:
+    branches: [research/windows-startup-interrupt-60897]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        placement: [baseline, before-console]
+    env:
+      CARGO_INCREMENTAL: '0'
+      VARIANT: ${{ matrix.placement }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify unchanged source and apply isolated causal variant
+        shell: python
+        run: |
+          import os, pathlib, subprocess
+          base = '088a768705e963c83ff23fbd18704c238f75be2f'
+          assert subprocess.check_output(['git','rev-parse','HEAD^'], text=True).strip() == base
+          changed = subprocess.check_output(['git','diff','--name-only',base,'HEAD'], text=True).splitlines()
+          assert set(changed) == {'.github/workflows/interrupt-research.yml', 'config/scripts/probes/windows-startup-interrupt.py'}, changed
+          p = pathlib.Path('native/orca-terminal-host/src/windows_conpty.rs')
+          source = p.read_text()
+          needle = '        unsafe {\n            SetConsoleCtrlHandler(None, 0);\n        }\n'
+          assert source.count(needle) == 1
+          if os.environ['VARIANT'] == 'before-console':
+              source = source.replace(needle, '')
+              point = '        let mut master_slot: Option<WinConPtyMaster> = None;'
+              assert source.count(point) == 1
+              source = source.replace(point, needle + point)
+              p.write_text(source)
+          print('Base', base, 'variant', os.environ['VARIANT'])
+      - name: Build real native host
+        shell: pwsh
+        run: cargo build --manifest-path native/orca-terminal-host/Cargo.toml --locked
+      - name: Probe early interrupt and ready command interrupt
+        shell: pwsh
+        run: |
+          python config/scripts/probes/windows-startup-interrupt.py native/orca-terminal-host/target/debug/orca-terminal-host.exe "$env:VARIANT" | Tee-Object -FilePath "probe-$env:VARIANT.jsonl"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: interrupt-probe-${{ matrix.placement }}
+          path: probe-*.jsonl
