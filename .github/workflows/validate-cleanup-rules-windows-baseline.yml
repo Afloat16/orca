@@ -1,0 +1,117 @@
+name: Verify cleanup rules existing Windows baseline
+'on':
+  push:
+    branches:
+    - validate/cleanup-rules-windows-baseline-67055-20261213
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: 17f2896ed2823d77f7a3df2a2966920c60dd1415
+      SOURCE_TREE: 37d4a9537b02e3b7636e667801aec3ad5cda7221
+      BASE_SHA: 088a768705e963c83ff23fbd18704c238f75be2f
+    steps:
+    - name: Checkout exact production source
+      uses: actions/checkout@v6
+      with:
+        ref: 17f2896ed2823d77f7a3df2a2966920c60dd1415
+        fetch-depth: 2
+        persist-credentials: false
+    - name: Verify immutable source
+      run: 'test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+
+        test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+
+        test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+
+        git diff --exit-code
+
+        '
+    - name: Install frozen repository dependencies
+      uses: ./.github/actions/install-node-dependencies
+      with:
+        native-runtime: node
+        node-version: '24'
+        cache-pnpm-store: 'false'
+        persist-native-cache: 'false'
+    - name: Compare the unchanged existing suites on proposed and original source
+      run: 'git diff --exit-code "$BASE_SHA" "$SOURCE_SHA" -- src/main/workspaces/cleanup src/shared/workspace-cleanup
+
+        set +e
+
+        node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts src/main/workspaces/cleanup/workspace-cleanup-progress.test.ts src/shared/workspace-cleanup/workspace-cleanup-policy.test.ts --maxWorkers=1 --reporter=json --outputFile=cleanup-rules-controls-patched.json
+
+        patched_exit=$?
+
+        set -e
+
+        test "$patched_exit" -le 1
+
+        git checkout --detach "$BASE_SHA"
+
+        set +e
+
+        node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts src/main/workspaces/cleanup/workspace-cleanup-progress.test.ts src/shared/workspace-cleanup/workspace-cleanup-policy.test.ts --maxWorkers=1 --reporter=json --outputFile=cleanup-rules-controls-base.json
+
+        base_exit=$?
+
+        set -e
+
+        test "$base_exit" -le 1
+
+        node <<''JS''
+
+        const fs = require(''node:fs'');
+
+        const get = path => JSON.parse(fs.readFileSync(path, ''utf8''));
+
+        const before = get(''cleanup-rules-controls-base.json'');
+
+        const after = get(''cleanup-rules-controls-patched.json'');
+
+        const rows = r => r.testResults.flatMap(x => x.assertionResults).map(x => ({name:x.fullName, status:x.status, failures:x.failureMessages.map(m=>m.replace(/\x1b\[[0-9;]*m/g,'''').split(''\n'').filter(l=>!/^\s+at /.test(l)).join(''\n''))})).sort((a,b)=>a.name.localeCompare(b.name));
+
+        const failures = r => rows(r).filter(x=>x.status===''failed'');
+
+        const expected = new Set([''durably saves the new rules before deleting only the confirmed workspace'',''never removes a dirty workspace that a saved answer calls clean'']);
+
+        if (before.numTotalTests!==9 || after.numTotalTests!==9 || before.numFailedTests!==2 || after.numFailedTests!==2 || before.numPassedTests!==7 || after.numPassedTests!==7) throw Error(JSON.stringify({before,after}));
+
+        if (failures(before).some(x=>!expected.has(x.name)) || JSON.stringify(rows(before))!==JSON.stringify(rows(after))) throw Error(JSON.stringify({before:rows(before),after:rows(after)}));
+
+        console.log(JSON.stringify({base:process.env.BASE_SHA,source:process.env.SOURCE_SHA,before:{passed:7,failed:failures(before)},after:{passed:7,failed:failures(after)}}));
+
+        console.log(''Both unchanged Windows suites reproduce exactly the same two pre-existing assertion failures; seven controls pass on each source.'');
+
+        JS
+
+        git checkout --detach "$SOURCE_SHA"
+
+        '
+    - name: Verify exact production source after comparison
+      if: always()
+      run: 'git checkout --detach "$SOURCE_SHA"
+
+        test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+
+        test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+
+        git diff --exit-code
+
+        git diff --cached --exit-code
+
+        '
+    - name: Keep both source results
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: cleanup-rules-existing-Windows-baseline
+        path: cleanup-rules-controls-*.json
+        if-no-files-found: error
