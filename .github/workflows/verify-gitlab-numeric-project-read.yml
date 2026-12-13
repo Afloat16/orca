@@ -1,0 +1,397 @@
+name: Verify GitLab numeric project read fallback
+on:
+  push:
+    branches: [validate/gitlab-numeric-project-read-53630-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      GLAB_CHECK_UPDATE: 'false'
+      SOURCE_SHA: f0fec5dd663e52dacced207ec2f6c39f0bcd0fb3
+      SOURCE_TREE: a2acb36bf4d66f077cb5ed163c118fadaba9f7fa
+      BASE_SHA: 120daac27c96fc84689f0dca1ae8e00f0866b6b1
+      FIXTURE: src/main/git/command-runner/hosted-cli/glab-numeric-compat.validation.test.ts
+    steps:
+      - name: Checkout exact production source
+        uses: actions/checkout@v6
+        with:
+          ref: f0fec5dd663e52dacced207ec2f6c39f0bcd0fb3
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify immutable source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git diff --exit-code
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Install the official pinned glab release
+        run: |
+          python <<'PY'
+          import hashlib,io,os,pathlib,subprocess,tarfile,urllib.request,zipfile
+          windows=os.environ['RUNNER_OS']=='Windows'
+          asset='glab_1.131.0_windows_amd64.zip' if windows else 'glab_1.131.0_linux_amd64.tar.gz'
+          expected='225bfd870f7e8bcb3cc7ebaedc18d161d3470ddd4565cebe41d08604fe197d15' if windows else '580dbca43835b47267e512476a442f6b2e8785a82b26ccacee22bd7010662b2d'
+          url='https://gitlab.com/gitlab-org/cli/-/releases/v1.131.0/downloads/'+asset
+          with urllib.request.urlopen(url,timeout=120) as response: data=response.read()
+          assert hashlib.sha256(data).hexdigest()==expected
+          dest=pathlib.Path(os.environ['RUNNER_TEMP'])/'orca-glab-bin';dest.mkdir(exist_ok=True)
+          binary=dest/('glab.exe' if windows else 'glab')
+          if windows:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+              matches=[p for p in archive.namelist() if pathlib.PurePosixPath(p).name=='glab.exe']
+              assert len(matches)==1
+              binary.write_bytes(archive.read(matches[0]))
+          else:
+            with tarfile.open(fileobj=io.BytesIO(data),mode='r:gz') as archive:
+              matches=[p for p in archive.getmembers() if p.isfile() and pathlib.PurePosixPath(p.name).name=='glab']
+              assert len(matches)==1
+              binary.write_bytes(archive.extractfile(matches[0]).read())
+            binary.chmod(0o755)
+          with open(os.environ['GITHUB_ENV'],'a',encoding='utf-8') as env: env.write('ORCA_VALIDATION_GLAB_BIN='+str(dest)+'\n')
+          print(subprocess.check_output([str(binary),'--version'],text=True))
+          print(asset,expected)
+          PY
+      - name: Materialize the validation-only real CLI fixture
+        run: |
+          cat > "$FIXTURE" <<'TS'
+          import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+          import { mkdtemp, rm } from 'node:fs/promises'
+          import { tmpdir } from 'node:os'
+          import path from 'node:path'
+          import { expect, test, vi } from 'vitest'
+          import { glabExecFileAsync, type GlabExecOptions } from './glab-exec-file'
+          
+          vi.mock('../../../browser/network/execution-routes/browser-network-proxy-settings-source', () => ({
+            readNetworkProxySettings: () => ({})
+          }))
+          
+          type Handler = (request: IncomingMessage, response: ServerResponse, url: URL) => boolean
+          type Read = (args: string[], options?: GlabExecOptions) => ReturnType<typeof glabExecFileAsync>
+          const encodedProject = 'projects/team%2Fsubgroup%2Fproject'
+          
+          function json(response: ServerResponse, value: unknown, status = 200): void {
+            response.writeHead(status).end(JSON.stringify(value))
+          }
+          
+          async function fixture(handler: Handler, check: (read: Read, requests: string[]) => Promise<void>) {
+            const configDir = await mkdtemp(path.join(tmpdir(), 'orca-glab-numeric-'))
+            const requests: string[] = []
+            const server = createServer((request, response) => {
+              const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+              response.setHeader('content-type', 'application/json')
+              if (url.pathname === '/api/v4/usage_data/track_event') {
+                json(response, {})
+                return
+              }
+              requests.push(`${request.method} ${url.pathname}${url.search}`)
+              if (!handler(request, response, url)) {
+                json(response, { message: '404 Project Not Found' }, 404)
+              }
+            })
+            await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+            const address = server.address()
+            if (!address || typeof address === 'string') throw new Error('Missing fixture address')
+            const host = `127.0.0.1:${address.port}`
+            const glabBin = process.env.ORCA_VALIDATION_GLAB_BIN
+            if (!glabBin) throw new Error('Set ORCA_VALIDATION_GLAB_BIN to an installed real glab directory')
+            const read: Read = (args, options) =>
+              glabExecFileAsync(['api', '--hostname', host, ...args], {
+                cwd: configDir,
+                env: {
+                  ...process.env,
+                  PATH: `${glabBin}${path.delimiter}${process.env.PATH ?? ''}`,
+                  GLAB_CONFIG_DIR: configDir,
+                  GLAB_CHECK_UPDATE: 'false',
+                  GITLAB_HOST: host,
+                  GITLAB_API_HOST: host,
+                  GLAB_API_PROTOCOL: 'http',
+                  GITLAB_TOKEN: 'fixture-token',
+                  NO_PROXY: '127.0.0.1',
+                  no_proxy: '127.0.0.1'
+                },
+                ...options
+              })
+            try {
+              await check(read, requests)
+            } finally {
+              process.stdout.write(`${JSON.stringify({ requests })}\n`)
+              server.closeAllConnections()
+              await new Promise<void>((resolve, reject) =>
+                server.close((error) => (error ? reject(error) : resolve()))
+              )
+              await rm(configDir, { recursive: true, force: true })
+            }
+          }
+          
+          test('reads the exact namespaced project after a proxy rejects encoded slashes', async () => {
+            await fixture(
+              (_request, response, url) => {
+                if (url.pathname === '/api/v4/projects' && url.searchParams.get('search') === 'project') {
+                  if (url.searchParams.get('page') === '1') {
+                    response.setHeader('x-next-page', '2')
+                    json(response, [{ id: 9, path_with_namespace: 'other/project' }])
+                  } else if (url.searchParams.get('page') === '2') {
+                    response.setHeader('x-next-page', '')
+                    json(response, [{ id: 42, path_with_namespace: 'team/subgroup/project' }])
+                  } else json(response, { message: 'Unexpected search page' }, 400)
+                  return true
+                }
+                if (
+                  url.pathname === '/api/v4/projects/42/issues' &&
+                  url.searchParams.get('page') === '2' &&
+                  url.searchParams.get('per_page') === '5' &&
+                  url.searchParams.get('state') === 'closed'
+                ) {
+                  response.setHeader('x-total-pages', '3')
+                  json(response, [{ iid: 17, title: 'Expected project issue', state: 'closed' }])
+                  return true
+                }
+                return false
+              },
+              async (read) => {
+                const result = await read(['-i', `${encodedProject}/issues?page=2&per_page=5&state=closed`])
+                expect(result.stdout).toContain('Expected project issue')
+                expect(result.stdout).toMatch(/X-Total-Pages: 3/i)
+              }
+            )
+          }, 20_000)
+          
+          test.each([401, 403])('keeps HTTP %i when its body mentions HTTP 404', async (status) => {
+            await fixture(
+              (_request, response, url) => {
+                if (url.pathname.includes('%2F')) {
+                  json(response, { message: 'An upstream example contains (HTTP 404)' }, status)
+                  return true
+                }
+                return false
+              },
+              async (read, requests) => {
+                await expect(read([`${encodedProject}/issues`])).rejects.toThrow(`(HTTP ${status})`)
+                expect(requests).toEqual([`GET /api/v4/${encodedProject}/issues`])
+              }
+            )
+          })
+          
+          test('keeps the original 404 when search only finds a different namespace', async () => {
+            await fixture(
+              (_request, response, url) => {
+                if (url.pathname === '/api/v4/projects') {
+                  response.setHeader('x-next-page', '')
+                  json(response, [{ id: 9, path_with_namespace: 'other/project' }])
+                  return true
+                }
+                if (url.pathname === '/api/v4/projects/9/issues') {
+                  json(response, [{ iid: 999, title: 'Wrong project' }])
+                  return true
+                }
+                return false
+              },
+              async (read, requests) => {
+                await expect(read([`${encodedProject}/issues`])).rejects.toThrow(
+                  '404 Project Not Found (HTTP 404)'
+                )
+                expect(requests.some((request) => request.includes('/projects/9/'))).toBe(false)
+              }
+            )
+          })
+          
+          test.each([
+            ['explicit POST', ['-X', 'POST', `${encodedProject}/issues`]],
+            ['implicit POST', [`${encodedProject}/issues`, '-f', 'title=Original title']]
+          ])('never replays an %s as a numeric project write', async (_name, args) => {
+            let written = false
+            await fixture(
+              (request, response, url) => {
+                if (url.pathname === '/api/v4/projects') {
+                  json(response, [{ id: 42, path_with_namespace: 'team/subgroup/project' }])
+                  return true
+                }
+                if (request.method === 'POST' && url.pathname === '/api/v4/projects/42/issues') {
+                  written = true
+                  json(response, { iid: 18 })
+                  return true
+                }
+                return false
+              },
+              async (read, requests) => {
+                await expect(read(args)).rejects.toThrow('(HTTP 404)')
+                expect(written).toBe(false)
+                expect(requests).toEqual([`POST /api/v4/${encodedProject}/issues`])
+              }
+            )
+          })
+          
+          test('does not resolve numeric project IDs or explicitly non-idempotent reads', async () => {
+            await fixture(
+              () => false,
+              async (read, requests) => {
+                await expect(read(['projects/42/issues'])).rejects.toThrow('(HTTP 404)')
+                await expect(read([`${encodedProject}/issues`], { idempotent: false })).rejects.toThrow(
+                  '(HTTP 404)'
+                )
+                expect(requests).toEqual([
+                  'GET /api/v4/projects/42/issues',
+                  `GET /api/v4/${encodedProject}/issues`
+                ])
+              }
+            )
+          })
+          
+          test('preserves a numeric retry error after resolving the exact project', async () => {
+            await fixture(
+              (_request, response, url) => {
+                if (url.pathname === '/api/v4/projects') {
+                  json(response, [{ id: 42, path_with_namespace: 'team/subgroup/project' }])
+                  return true
+                }
+                if (url.pathname === '/api/v4/projects/42/issues') {
+                  json(response, { message: '401 Unauthorized' }, 401)
+                  return true
+                }
+                return false
+              },
+              async (read) => {
+                await expect(read([`${encodedProject}/issues`])).rejects.toThrow('(HTTP 401)')
+              }
+            )
+          })
+          
+          test('does not follow malformed search pagination', async () => {
+            await fixture(
+              (_request, response, url) => {
+                if (url.pathname === '/api/v4/projects') {
+                  response.setHeader('x-next-page', 'not-a-page')
+                  json(
+                    response,
+                    Array.from({ length: 100 }, (_, index) => ({
+                      id: index + 1,
+                      path_with_namespace: `other/project-${index}`
+                    }))
+                  )
+                  return true
+                }
+                return false
+              },
+              async (read, requests) => {
+                await expect(read([`${encodedProject}/issues`])).rejects.toThrow('(HTTP 404)')
+                expect(requests).toEqual([
+                  `GET /api/v4/${encodedProject}/issues`,
+                  'GET /api/v4/projects?search=project&simple=true&per_page=100&page=1'
+                ])
+              }
+            )
+          })
+          
+          test('propagates caller cancellation while the numeric lookup is pending', async () => {
+            const controller = new AbortController()
+            const reason = new Error('fixture caller cancelled')
+            await fixture(
+              (_request, _response, url) => {
+                if (url.pathname === '/api/v4/projects') {
+                  controller.abort(reason)
+                  return true
+                }
+                return false
+              },
+              async (read, requests) => {
+                await expect(read([`${encodedProject}/issues`], { signal: controller.signal })).rejects.toBe(
+                  reason
+                )
+                expect(requests.some((request) => request.includes('/projects/42/'))).toBe(false)
+              }
+            )
+          })
+          TS
+      - name: Exercise the actual glab adapter against a loopback HTTP fixture
+        run: |
+          pnpm test "$FIXTURE" --maxWorkers=2 --reporter=json --outputFile="$RUNNER_TEMP/gitlab-numeric-controls.json" > "$RUNNER_TEMP/gitlab-numeric-controls.log" 2>&1
+          node <<'JS'
+          const fs = require('node:fs')
+          const r = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/gitlab-numeric-controls.json', 'utf8'))
+          if (r.numPassedTests !== 10 || r.numFailedTests !== 0) throw new Error(JSON.stringify(r))
+          console.log('All ten real glab and HTTP fixture cases passed.')
+          JS
+      - name: Prove the same namespaced read fails before the fix
+        run: |
+          file=src/main/git/command-runner/hosted-cli/glab-exec-file.ts
+          git show "$BASE_SHA:$file" > "$file"
+          set +e
+          pnpm test "$FIXTURE" -t 'reads the exact namespaced project after a proxy rejects encoded slashes' --maxWorkers=2 --reporter=json --outputFile="$RUNNER_TEMP/gitlab-numeric-baseline.json" > "$RUNNER_TEMP/gitlab-numeric-baseline.log" 2>&1
+          result=$?
+          set -e
+          git show "$SOURCE_SHA:$file" > "$file"
+          test "$result" != 0
+          node <<'JS'
+          const fs = require('node:fs')
+          const r = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/gitlab-numeric-baseline.json', 'utf8'))
+          const failures = r.testResults.flatMap(s => s.assertionResults).filter(t => t.status === 'failed')
+          if (r.numFailedTests !== 1 || r.numPassedTests !== 0 || failures.length !== 1 ||
+              failures[0].fullName !== 'reads the exact namespaced project after a proxy rejects encoded slashes' ||
+              !failures[0].failureMessages.some(m => m.includes('404 Project Not Found (HTTP 404)'))) {
+            throw new Error(JSON.stringify(r))
+          }
+          console.log('The original adapter fails the same real glab read with HTTP 404.')
+          JS
+          git diff --exit-code
+      - name: Remove the validation-only fixture
+        if: always()
+        run: rm -f "$FIXTURE"
+      - name: Run the original required changed-code gate
+        if: runner.os == 'Linux'
+        run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=1 --timeout=20 | tee "$RUNNER_TEMP/gitlab-numeric-changed-gate.log"
+      - name: Execute the unmodified pre-commit hook
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name "Orca validation"
+          git config user.email "validation@example.invalid"
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: validate GitLab numeric project reads" | tee "$RUNNER_TEMP/gitlab-numeric-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Verify unchanged production source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+          test ! -f "$FIXTURE"
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gitlab-numeric-read-${{ runner.os }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/gitlab-numeric-*.log
+            ${{ runner.temp }}/gitlab-numeric-*.json
