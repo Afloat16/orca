@@ -1,0 +1,86 @@
+name: Verify live reply text in agent reads
+on:
+  push:
+    branches: [validate/agent-read-live-text-66212-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: c4c76a43badd2a7ed4f5a2e95a833ba40e51c045
+      SOURCE_TREE: 83fd005e1b62811f3a66e75f6af258f9079f4fc6
+      BASE_SHA: d2979b397d862592ada789fef17dcc5b0b1518fe
+    steps:
+      - name: Checkout exact production source
+        uses: actions/checkout@v6
+        with:
+          ref: c4c76a43badd2a7ed4f5a2e95a833ba40e51c045
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify immutable source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git diff --exit-code
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Run original required changed-code gate
+        if: runner.os == 'Linux'
+        run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/agent-read-live-text-changed-gate.log"
+      - name: Exercise live reads and bounded subscriber text
+        run: pnpm test src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-live-text.test.ts src/main/native-chat/agent-session-wire/publication/subscribers/testing/agent-session-subscriber-live-text.test.ts src/main/native-chat/agent-session-wire/publication/subscribers/testing/agent-session-subscriber-live-growth.test.ts src/main/native-chat/agent-session-journal/journal-text-tail.test.ts --maxWorkers=2 | tee "$RUNNER_TEMP/agent-read-live-text-tests.log"
+      - name: Execute the unmodified pre-commit hook
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name "Orca validation"
+          git config user.email "validation@example.invalid"
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: validate live reply text in agent reads" | tee "$RUNNER_TEMP/agent-read-live-text-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Verify unchanged production source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: agent-read-live-text-${{ runner.os }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/agent-read-live-text-changed-gate.log
+            ${{ runner.temp }}/agent-read-live-text-tests.log
+            ${{ runner.temp }}/agent-read-live-text-pre-commit.log
+
