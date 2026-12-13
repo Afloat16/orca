@@ -1,0 +1,157 @@
+name: Verify host cleanup rules CLI
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os:
+        - ubuntu-24.04
+        - windows-2025
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: 17f2896ed2823d77f7a3df2a2966920c60dd1415
+      SOURCE_TREE: 37d4a9537b02e3b7636e667801aec3ad5cda7221
+      BASE_SHA: 088a768705e963c83ff23fbd18704c238f75be2f
+      FIXTURE: src/cli/workspaces/workspace-cleanup-rules.validation.test.ts
+    steps:
+    - name: Checkout exact production source
+      uses: actions/checkout@v6
+      with:
+        ref: 17f2896ed2823d77f7a3df2a2966920c60dd1415
+        fetch-depth: 2
+        persist-credentials: false
+    - name: Verify immutable source
+      run: 'test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+
+        test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+
+        test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+
+        git diff --exit-code
+
+        '
+    - name: Install frozen repository dependencies
+      uses: ./.github/actions/install-node-dependencies
+      with:
+        native-runtime: node
+        node-version: '24'
+        cache-pnpm-store: 'false'
+        persist-native-cache: 'false'
+    - name: Install frozen mobile dependencies
+      if: runner.os == 'Linux'
+      uses: ./.github/actions/install-mobile-dependencies
+    - name: Original changed-code gate
+      if: runner.os == 'Linux'
+      run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=1 --timeout=20
+    - name: Unmodified pre-commit hook
+      if: runner.os == 'Linux'
+      run: 'git diff --exit-code
+
+        pnpm run prepare
+
+        test "$(git config core.hooksPath)" = .husky/_
+
+        test -x .husky/_/pre-commit
+
+        test "${HUSKY-}" != 0
+
+        git config user.name "Orca validation"
+
+        git config user.email "validation@example.invalid"
+
+        git reset --soft "$BASE_SHA"
+
+        git commit -m "ci: validate host cleanup rule commands"
+
+        test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+
+        test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+
+        git checkout --detach "$SOURCE_SHA"
+
+        '
+    - name: Materialize validation-only real CLI, RPC, and durable store scenarios
+      run: "cat > \"$FIXTURE\" <<'TS'\nimport '../../main/runtime/rpc/dispatch/testing/unused-default-rpc-methods.test-fixture'\nimport '../../shared/remote-runtime/host-store/environment-store-worker-test-fixture'\nimport { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs'\nimport { tmpdir } from 'node:os'\nimport { join } from 'node:path'\nimport { afterEach, expect, it, vi } from 'vitest'\nimport { fixture } from '../../main/persistence/loading-store/profile-writing/profile-state-delayed-authority-fixture'\nimport { OrcaRuntimeService } from '../../main/runtime/orca-runtime'\nimport { OrcaRuntimeRpcServer } from '../../main/runtime/rpc/server/runtime-rpc'\nimport { defineMethod } from '../../main/runtime/rpc/core'\nimport { WORKSPACE_CLEANUP_RUNNER_METHODS } from '../../main/runtime/rpc/methods/workspaces/workspace-cleanup-runner-methods'\nimport { WorkspaceCleanupRunner } from '../../main/workspaces/cleanup/workspace-cleanup-runner'\nimport { setWorkspaceCleanupRunner } from '../../main/workspaces/cleanup/workspace-cleanup-runner-registry'\nimport { getDefaultWorkspaceCleanupRules } from '../../shared/workspace-cleanup/workspace-cleanup-policy'\nimport { addEnvironmentFromPairingCode } from '../../shared/remote-runtime/host-store/runtime-environment-store'\nimport { runCliMain } from '../cli-main'\n\nlet directory = ''\nlet servers: OrcaRuntimeRpcServer[] = []\nlet runners: WorkspaceCleanupRunner[] = []\nafterEach(async () => {\n  for (const runner of runners) runner.stop()\n  for (const server of servers.reverse()) await server.stop()\n  runners = []\n  servers = []\n  vi.unstubAllEnvs()\n  vi.restoreAllMocks()\n  process.exitCode = 0\n  if (directory) rmSync(directory, { recursive: true, force: true, maxRetries: 10 })\n})\n\nasync function setup(options: { paired?: boolean; legacy?: boolean } = {}) {\n  directory = mkdtempSync(join(tmpdir(), 'orca-cleanup-rules-cli-'))\n  const localHome = join(directory, 'local')\n  const remoteHome = join(directory, 'remote')\n  mkdirSync(localHome)\n  mkdirSync(remoteHome)\n  const local = await fixture()\n  const target = options.paired ? await fixture() : local\n  const rules = {\n    ...getDefaultWorkspaceCleanupRules(),\n    unchanged: { enabled: true, afterDays: 17 },\n    inactive: { enabled: false, afterDays: 41, action: 'delete' as const },\n    keepWhen: 'any-local-files' as const\n  }\n  await target.store.updateSettingsAndFlush({ workspaceCleanupPolicy: rules })\n  const projectPolicy = { mode: 'custom' as const, rules: { ...rules, merged: { enabled: true } } }\n  const repo = { id: 'cleanup-proof-project', path: directory, displayName: 'Proof', badgeColor: '', addedAt: 0, kind: 'folder' as const, workspaceCleanupPolicy: projectPolicy }\n  target.store.addRepo(repo)\n  await target.store.flushPendingOrThrowAsync()\n  const marker = join(directory, 'keep-this.txt')\n  writeFileSync(marker, 'user work stays\\n')\n  const effects = { reads: 0, writes: 0, afterRead: undefined as undefined | (() => Promise<void>), changedStatus: false }\n  const makeServer = async (home: string, state: typeof local, paired = false) => {\n    const runtime = new OrcaRuntimeService(state.store)\n    const runner = new WorkspaceCleanupRunner({ runtime, store: state.store, historyDirectory: home })\n    runners.push(runner)\n    setWorkspaceCleanupRunner(runtime, runner)\n    // The scheduler is intentionally not started: this proof isolates a CLI save from later automatic passes.\n    const methods = WORKSPACE_CLEANUP_RUNNER_METHODS\n      .filter(method => ['workspaceCleanup.getRules', 'workspaceCleanup.applyRules', 'workspaceCleanup.report'].includes(method.name))\n      .filter(method => !options.legacy || method.name !== 'workspaceCleanup.getRules')\n      .map(method => ({ ...method, handler: async (params: never, ctx: never) => {\n        if (method.name === 'workspaceCleanup.getRules') effects.reads += 1\n        if (method.name === 'workspaceCleanup.applyRules') effects.writes += 1\n        const result = await method.handler(params, ctx)\n        if (method.name === 'workspaceCleanup.getRules') await effects.afterRead?.()\n        return result\n      } }))\n    const server = new OrcaRuntimeRpcServer({\n      runtime, userDataPath: home, enableWebSocket: paired, wsPort: 0,\n      methods: [defineMethod({ name: 'status.get', permission: 'workspace', share: 'not-shared', params: null,\n        handler: () => ({ ...runtime.getStatus(), ...(effects.changedStatus ? { runtimeId: 'different-runtime' } : {}) }) }), ...methods]\n    })\n    servers.push(server)\n    await server.start()\n    return { server, runtime, runner }\n  }\n  const localRuntime = await makeServer(localHome, local)\n  let targetRuntime = localRuntime\n  if (options.paired) {\n    targetRuntime = await makeServer(remoteHome, target, true)\n    const offer = targetRuntime.server.createPairingOffer({ address: '127.0.0.1', scope: 'runtime', name: 'Cleanup rules fixture' })\n    if (!offer.available) throw Error('Pairing unavailable')\n    await addEnvironmentFromPairingCode(localHome, { name: 'cleanup-host', pairingCode: offer.pairingUrl })\n  }\n  vi.stubEnv('ORCA_USER_DATA_PATH', localHome)\n  vi.stubEnv('ORCA_ENVIRONMENT', '')\n  vi.stubEnv('ORCA_PAIRING_CODE', '')\n  const run = async (...args: string[]) => {\n    const out: string[] = []\n    const log = vi.spyOn(console, 'log').mockImplementation(value => out.push(String(value)))\n    const error = vi.spyOn(console, 'error').mockImplementation(value => out.push(String(value)))\n    process.exitCode = 0\n    await runCliMain(['workspace', 'cleanup', 'rules', ...args, '--json', ...(options.paired ? ['--environment', 'cleanup-host'] : [])], directory)\n    const exitCode = process.exitCode ?? 0\n    process.exitCode = 0\n    log.mockRestore()\n    error.mockRestore()\n    const json = out.find(value => value.startsWith('{'))\n    if (!json) throw Error('Missing JSON: ' + out.join('\\n'))\n    return { exitCode, output: JSON.parse(json) }\n  }\n  return { local, target, rules, projectPolicy, marker, effects, run, targetRuntime }\n}\n\nit.each([false, true])('reads and durably toggles only the selected host rule through actual CLI and wire: paired=%s', async paired => {\n  const s = await setup({ paired })\n  const before = await s.run()\n  expect(before.exitCode).toBe(0)\n  expect(before.output.result).toEqual(s.rules)\n  const localBefore = s.local.readState().settings.workspaceCleanupPolicy\n  const changed = await s.run('set', '--rule', 'bot-workspaces', '--off')\n  process.stdout.write(JSON.stringify({ scenario: 'cleanup-rules-toggle', paired, before, changed }) + '\\n')\n  expect(changed.exitCode).toBe(0)\n  const expected = { ...s.rules, botWorkspaces: { enabled: false } }\n  expect(changed.output.result).toEqual({ rule: 'bot-workspaces', enabled: false, rules: expected })\n  expect(s.target.readState().settings.workspaceCleanupPolicy).toEqual(expected)\n  expect(s.target.store.getRepos().find(repo => repo.id === 'cleanup-proof-project')?.workspaceCleanupPolicy).toEqual(s.projectPolicy)\n  expect((await s.run()).output.result).toEqual(expected)\n  if (paired) expect(s.local.readState().settings.workspaceCleanupPolicy).toEqual(localBefore)\n  expect(readFileSync(s.marker, 'utf8')).toBe('user work stays\\n')\n  expect((await s.targetRuntime.runner.report()).runs).toEqual([])\n})\n\nit('enables a single rule without selecting immediate cleanup and keeps thresholds and protections', async () => {\n  const s = await setup()\n  const result = await s.run('set', '--rule', 'inactive', '--on')\n  expect(result.exitCode).toBe(0)\n  expect(s.target.readState().settings.workspaceCleanupPolicy).toEqual({ ...s.rules, inactive: { enabled: true, afterDays: 41, action: 'delete' } })\n  expect(readFileSync(s.marker, 'utf8')).toBe('user work stays\\n')\n  expect((await s.targetRuntime.runner.report()).runs).toEqual([])\n})\n\nit('refuses a concurrent settings change without overwriting its newer rule values', async () => {\n  const s = await setup()\n  const competing = { ...s.rules, unchanged: { enabled: false, afterDays: 63 } }\n  s.effects.afterRead = () => s.target.store.updateSettingsAndFlush({ workspaceCleanupPolicy: competing }).then(() => {})\n  const result = await s.run('set', '--rule', 'bot-workspaces', '--off')\n  expect(result.exitCode).toBe(1)\n  expect(result.output.error.code).toBe('workspace_cleanup_rules_not_saved')\n  expect(s.target.readState().settings.workspaceCleanupPolicy).toEqual(competing)\n})\n\nit('reports an actual durable write failure without claiming the rule was changed', async () => {\n  const s = await setup()\n  s.effects.afterRead = async () => s.target.authority.failNextWrite()\n  const result = await s.run('set', '--rule', 'bot-workspaces', '--off')\n  expect(result.exitCode).toBe(1)\n  expect(result.output.error.code).toBe('workspace_cleanup_rules_not_saved')\n  expect(s.target.readState().settings.workspaceCleanupPolicy).toEqual(s.rules)\n})\n\nit('rejects ambiguous or invalid switches before issuing any rule request', async () => {\n  const s = await setup()\n  for (const args of [\n    ['--rule', 'missing', '--off'], ['--rule', 'merged'],\n    ['--rule', 'merged', '--on', '--off'], ['--rule', 'merged', '--off=false'],\n    ['--rule', 'merged', '--on=true']\n  ]) {\n    const result = await s.run('set', ...args)\n    expect(result.exitCode).toBe(1)\n    expect(result.output.error.code).toBe('invalid_argument')\n  }\n  expect(s.effects.reads).toBe(0)\n  expect(s.effects.writes).toBe(0)\n})\n\nit('refuses an older host that has cleanup but no rule-reading command', async () => {\n  const s = await setup({ legacy: true })\n  const result = await s.run('set', '--rule', 'bot-workspaces', '--off')\n  expect(result.exitCode).toBe(1)\n  expect(result.output.error.code).toBe('incompatible_runtime')\n  expect(s.effects.writes).toBe(0)\n})\n\nit('pins the write to the runtime observed while reading the rules', async () => {\n  const s = await setup({ paired: true })\n  s.effects.afterRead = async () => { s.effects.changedStatus = true }\n  const result = await s.run('set', '--rule', 'bot-workspaces', '--off')\n  expect(result.exitCode).toBe(1)\n  expect(result.output.error.code).toBe('runtime_environment_changed')\n  expect(s.effects.writes).toBe(0)\n  expect(s.target.readState().settings.workspaceCleanupPolicy).toEqual(s.rules)\n})\nTS\n"
+    - name: Verify actual CLI on local IPC and encrypted paired connections
+      run: 'node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts "$FIXTURE" --maxWorkers=1 --testTimeout=30000 --hookTimeout=60000 --reporter=json --outputFile=cleanup-rules-patched.json
+
+        node <<''JS''
+
+        const r = require(''./cleanup-rules-patched.json'');
+
+        console.log(JSON.stringify({passed:r.numPassedTests,failed:r.numFailedTests}));
+
+        if (r.numPassedTests !== 8 || r.numFailedTests !== 0) throw Error(''CLI cleanup rule scenarios failed'');
+
+        JS
+
+        '
+    - name: Original command discovery rejects the same durable rule operation
+      run: 'git restore --source="$BASE_SHA" -- src/cli/specs/workspace-cleanup.ts src/cli/workspaces/worktree-handler-groups.ts
+
+        set +e
+
+        node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts "$FIXTURE" --maxWorkers=1 --testTimeout=30000 --hookTimeout=60000 --testNamePattern=''reads and durably toggles'' --reporter=json --outputFile=cleanup-rules-original.json
+
+        baseline_exit=$?
+
+        set -e
+
+        test "$baseline_exit" -ne 0
+
+        node <<''JS''
+
+        const r = require(''./cleanup-rules-original.json'');
+
+        const failed = r.testResults.flatMap(s => s.assertionResults).filter(t => t.status === ''failed'');
+
+        if (r.numFailedTests !== 2 || r.numPassedTests !== 0 || failed.some(t => !t.failureMessages.some(m => m.includes(''AssertionError'')))) throw Error(JSON.stringify(r));
+
+        console.log(''The original CLI rejects both local and paired rule reads before any write.'');
+
+        JS
+
+        git restore --source="$SOURCE_SHA" -- src/cli/specs/workspace-cleanup.ts src/cli/workspaces/worktree-handler-groups.ts
+
+        rm "$FIXTURE"
+
+        '
+    - name: Existing durable cleanup, policy, and CLI controls
+      run: 'node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts src/main/workspaces/cleanup/workspace-cleanup-progress.test.ts src/shared/workspace-cleanup/workspace-cleanup-policy.test.ts --maxWorkers=1
+
+        '
+    - name: Verify final production source
+      if: always()
+      run: 'git restore --source="$SOURCE_SHA" -- src/cli/specs/workspace-cleanup.ts src/cli/workspaces/worktree-handler-groups.ts
+
+        rm -f "$FIXTURE"
+
+        test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+
+        test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+
+        git diff --exit-code
+
+        git diff --cached --exit-code
+
+        '
+    - name: Keep actual CLI and durable state evidence
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: cleanup-rules-cli-${{ runner.os }}
+        path: cleanup-rules-*.json
+'on':
+  push:
+    branches:
+    - validate/workspace-cleanup-rules-cli-67055-20261213
+  workflow_dispatch: null
+
