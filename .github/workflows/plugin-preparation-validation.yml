@@ -1,0 +1,335 @@
+name: Verify plugin preparation cancellation
+on:
+  push:
+    branches: [validate/plugin-preparation-cancellation-49032-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: d2da8ce4addf0936d1b37f23460603ef65cc1b75
+      SOURCE_TREE: d6e8352222ddc6695561bad72623863502aeb756
+      BASE_SHA: ae925abcce8acfc9d99b4572241e97d6f5caff4f
+    steps:
+      - name: Checkout exact production source
+        uses: actions/checkout@v6
+        with:
+          ref: d2da8ce4addf0936d1b37f23460603ef65cc1b75
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify immutable source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git diff --exit-code
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Exercise the committed service integrity regressions
+        run: |
+          pnpm test src/main/plugins/plugin-service-integrity.test.ts --maxWorkers=2 --reporter=json --outputFile="$RUNNER_TEMP/plugin-preparation-tests.json" > "$RUNNER_TEMP/plugin-preparation-tests.log" 2>&1
+          node <<'JS'
+          const fs = require('node:fs')
+          const r = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/plugin-preparation-tests.json', 'utf8'))
+          if (r.numPassedTests !== 6 || r.numFailedTests !== 0) throw new Error(JSON.stringify(r))
+          console.log('All six real PluginService integrity and cancellation tests passed.')
+          JS
+      - name: Prove the same re-enable flow fails with the original controller
+        run: |
+          file=src/main/plugins/workers/plugin-worker-controller.ts
+          git show "$BASE_SHA:$file" > "$file"
+          set +e
+          pnpm test src/main/plugins/plugin-service-integrity.test.ts --maxWorkers=2 --reporter=json --outputFile="$RUNNER_TEMP/plugin-preparation-baseline.json" > "$RUNNER_TEMP/plugin-preparation-baseline.log" 2>&1
+          result=$?
+          set -e
+          git show "$SOURCE_SHA:$file" > "$file"
+          test "$result" != 0
+          node <<'JS'
+          const fs = require('node:fs')
+          const r = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/plugin-preparation-baseline.json', 'utf8'))
+          const failures = r.testResults.flatMap(s => s.assertionResults).filter(t => t.status === 'failed')
+          if (r.numFailedTests !== 1 || r.numPassedTests !== 5 || failures.length !== 1 ||
+              failures[0].fullName !== 'PluginService worker activation errors clears a first activation invalidated while its entry is being resolved' ||
+              !failures[0].failureMessages.some(m => m.includes('idle'))) throw new Error(JSON.stringify(r))
+          console.log('Only the new first-resolution regression fails on the original controller; the list remains errored after re-enable.')
+          JS
+          git diff --exit-code
+      - name: Materialize validation-only actual child-process controls
+        run: |
+          cat > "$RUNNER_TEMP/plugin-preparation-controls.mts" <<'TS'
+          import assert from 'node:assert/strict'
+          import fs from 'node:fs'
+          import { createRequire, syncBuiltinESMExports } from 'node:module'
+          import { tmpdir } from 'node:os'
+          import path from 'node:path'
+          import { pathToFileURL } from 'node:url'
+          
+          const repository = process.cwd()
+          const require = createRequire(path.join(repository, 'package.json'))
+          const originalStat = fs.promises.stat
+          type Hold = { path: string; entered: () => void; release: Promise<void> }
+          let hold: Hold | null = null
+          fs.promises.stat = async (...args: Parameters<typeof originalStat>) => {
+            const pending = hold
+            if (pending && args[0] === pending.path) {
+              hold = null
+              pending.entered()
+              await pending.release
+            }
+            return originalStat(...args)
+          }
+          syncBuiltinESMExports()
+          
+          const fromSource = (relative: string) => import(pathToFileURL(path.join(repository, relative)).href)
+          const { PluginService } = await fromSource('src/main/plugins/plugin-service.ts')
+          const { installTestPlugin } = await fromSource('src/main/plugins/plugin-service.test-fixture.ts')
+          const { listPluginsForClients } = await fromSource('src/main/plugins/discovery/plugin-client-list.ts')
+          
+          function pauseEntry(entry: string) {
+            const entered = Promise.withResolvers<void>()
+            const release = Promise.withResolvers<void>()
+            hold = { path: entry, entered: () => entered.resolve(), release: release.promise }
+            return { entered: entered.promise, release: () => release.resolve() }
+          }
+          
+          async function createFixture() {
+            const userDataPath = await fs.promises.mkdtemp(path.join(tmpdir(), 'orca-plugin-preparation-'))
+            const started = path.join(userDataPath, 'worker-started')
+            const body = `import { writeFileSync } from 'node:fs'
+          export default function (orca) {
+            writeFileSync(${JSON.stringify(started)}, String(process.pid))
+            orca.commands.register('run', () => ({ answer: 42, workerPid: process.pid }))
+          }
+          `
+            const plugin = await installTestPlugin(
+              userDataPath,
+              { id: 'demo', main: 'worker.mjs', contributes: { commands: [{ id: 'run', title: 'Run' }] } },
+              { 'worker.mjs': body, 'payload.txt': 'original' }
+            )
+            const bootstrap = path.join(userDataPath, 'plugin-host.mjs')
+            await fs.promises.writeFile(
+              bootstrap,
+              `import { register } from ${JSON.stringify(pathToFileURL(require.resolve('tsx/esm/api')).href)}
+          register({ tsconfig: ${JSON.stringify(path.join(repository, 'config/tsconfig.vitest-transform.json'))} })
+          await import(${JSON.stringify(pathToFileURL(path.join(repository, 'src/main/plugins/workers/plugin-host-entry.ts')).href)})
+          `
+            )
+            let disabled: string[] = []
+            let consent = { [plugin.pluginKey]: plugin.consentFingerprint }
+            const service = new PluginService({
+              userDataPath,
+              hostVersion: '1.4.0',
+              isPluginSystemEnabled: () => true,
+              getDisabledPlugins: () => disabled,
+              getPluginConsents: () => consent,
+              getDevPluginPaths: () => [],
+              hostEntryPath: bootstrap
+            })
+            await service.initialize()
+            return {
+              plugin,
+              service,
+              entry: await fs.promises.realpath(path.join(plugin.rootDir, 'worker.mjs')),
+              started,
+              body,
+              disable: () => { disabled = [plugin.pluginKey] },
+              enable: () => { disabled = [] },
+              revoke: () => { consent = {} },
+              approve: () => { consent = { [plugin.pluginKey]: plugin.consentFingerprint } },
+              close: async () => {
+                hold = null
+                await service.dispose()
+                await fs.promises.rm(userDataPath, { recursive: true, force: true })
+              }
+            }
+          }
+          
+          async function runControl(name: string, check: (fixture: Awaited<ReturnType<typeof createFixture>>) => Promise<void>) {
+            if (process.env.ORCA_PLUGIN_CONTROL && !name.startsWith(process.env.ORCA_PLUGIN_CONTROL)) return
+            console.log(JSON.stringify({ startingControl: name }))
+            const fixture = await createFixture()
+            try {
+              await check(fixture)
+              console.log(JSON.stringify({ control: name, passed: true }))
+            } finally {
+              await fixture.close()
+            }
+          }
+          
+          // The app normally keeps Node alive while the worker supervisor's unref'ed backoff runs.
+          const keepAlive = setInterval(() => undefined, 1000)
+          try {
+            await runControl('disable during first entry resolution, then recover a real child worker', async (f) => {
+              const pending = pauseEntry(f.entry)
+              const invoke = f.service.invokeCommand(f.plugin.pluginKey, 'run')
+              void invoke.catch(() => undefined)
+              try {
+                await pending.entered
+                f.disable()
+                await f.service.reconcileActivationState()
+                pending.release()
+                await assert.rejects(invoke, /is no longer approved/)
+                assert.equal(f.service.workerState(f.plugin.pluginKey).state, 'inactive')
+                assert.equal(fs.existsSync(f.started), false)
+                f.enable()
+                await f.service.reconcileActivationState()
+                const listed = (await listPluginsForClients(f.service)).find((p) => p.pluginKey === f.plugin.pluginKey)
+                assert.equal(listed.status, 'idle')
+                const result = await f.service.invokeCommand(f.plugin.pluginKey, 'run')
+                assert.equal(result.answer, 42)
+                assert.notEqual(result.workerPid, process.pid)
+                assert.equal(await fs.promises.readFile(f.started, 'utf8'), String(result.workerPid))
+                assert.equal(f.service.workerState(f.plugin.pluginKey).state, 'running')
+                console.log(JSON.stringify({ listedAfterEnable: listed.status, workerPid: result.workerPid, answer: result.answer }))
+              } finally {
+                pending.release()
+                await invoke.catch(() => undefined)
+              }
+            })
+          
+            await runControl('a late old ENOENT cannot overwrite the new activation integrity error', async (f) => {
+              const pending = pauseEntry(f.entry)
+              const invoke = f.service.invokeCommand(f.plugin.pluginKey, 'run')
+              void invoke.catch(() => undefined)
+              try {
+                await pending.entered
+                f.disable()
+                await f.service.reconcileActivationState()
+                f.enable()
+                await f.service.reconcileActivationState()
+                await fs.promises.writeFile(path.join(f.plugin.rootDir, 'payload.txt'), 'changed after approval')
+                await assert.rejects(f.service.invokeCommand(f.plugin.pluginKey, 'run'), /integrity verification/)
+                const currentError = f.service.activationError(f.plugin.pluginKey)
+                await fs.promises.rm(f.entry)
+                pending.release()
+                await assert.rejects(invoke, /ENOENT/)
+                assert.equal(f.service.activationError(f.plugin.pluginKey), currentError)
+                assert.match(currentError, /integrity verification/)
+                assert.equal(fs.existsSync(f.started), false)
+                console.log(JSON.stringify({ retainedError: currentError, staleError: 'ENOENT' }))
+              } finally {
+                pending.release()
+                await invoke.catch(() => undefined)
+              }
+            })
+          
+            await runControl('revoked consent remains pending until approved again', async (f) => {
+              const pending = pauseEntry(f.entry)
+              const invoke = f.service.invokeCommand(f.plugin.pluginKey, 'run')
+              void invoke.catch(() => undefined)
+              try {
+                await pending.entered
+                f.revoke()
+                await f.service.reconcileActivationState()
+                pending.release()
+                await assert.rejects(invoke, /is no longer approved/)
+                await assert.rejects(f.service.invokeCommand(f.plugin.pluginKey, 'run'), /is not enabled/)
+                assert.equal(fs.existsSync(f.started), false)
+                const listed = (await listPluginsForClients(f.service)).find((p) => p.pluginKey === f.plugin.pluginKey)
+                assert.equal(listed.status, 'pending')
+                f.approve()
+                await f.service.reconcileActivationState()
+                assert.equal((await f.service.invokeCommand(f.plugin.pluginKey, 'run')).answer, 42)
+              } finally {
+                pending.release()
+                await invoke.catch(() => undefined)
+              }
+            })
+          
+            await runControl('an uncancelled artifact failure remains visible and a repaired entry can restart', async (f) => {
+              await fs.promises.rm(f.entry)
+              await assert.rejects(f.service.invokeCommand(f.plugin.pluginKey, 'run'), /ENOENT/)
+              assert.match(f.service.activationError(f.plugin.pluginKey), /ENOENT/)
+              await fs.promises.writeFile(f.entry, f.body)
+              assert.equal((await f.service.invokeCommand(f.plugin.pluginKey, 'run')).answer, 42)
+              assert.equal(f.service.activationError(f.plugin.pluginKey), null)
+            })
+          } finally {
+            clearInterval(keepAlive)
+            hold = null
+            fs.promises.stat = originalStat
+            syncBuiltinESMExports()
+          }
+          TS
+      - name: Run actual child-worker recovery and stale-error controls
+        run: |
+          node --import tsx "$RUNNER_TEMP/plugin-preparation-controls.mts" | tee "$RUNNER_TEMP/plugin-preparation-controls.log"
+          node <<'JS'
+          const fs = require('node:fs')
+          const lines = fs.readFileSync(process.env.RUNNER_TEMP + '/plugin-preparation-controls.log', 'utf8').trim().split('\n')
+          const controls = lines.map(l => JSON.parse(l)).filter(r => r.control)
+          if (controls.length !== 4 || controls.some(r => r.passed !== true)) throw new Error(JSON.stringify(controls))
+          console.log('Four controls passed through the real service, disk files, worker supervisor, IPC, and child runtime.')
+          JS
+      - name: Prove the late old error overwrites the new error before the fix
+        run: |
+          file=src/main/plugins/workers/plugin-worker-controller.ts
+          git show "$BASE_SHA:$file" > "$file"
+          set +e
+          ORCA_PLUGIN_CONTROL='a late' node --import tsx "$RUNNER_TEMP/plugin-preparation-controls.mts" > "$RUNNER_TEMP/plugin-preparation-late-error-baseline.log" 2>&1
+          result=$?
+          set -e
+          git show "$SOURCE_SHA:$file" > "$file"
+          test "$result" != 0
+          node <<'JS'
+          const fs = require('node:fs')
+          const log = fs.readFileSync(process.env.RUNNER_TEMP + '/plugin-preparation-late-error-baseline.log', 'utf8')
+          if (!log.includes('AssertionError') || !log.includes('ENOENT') || !log.includes('integrity verification')) throw new Error(log)
+          console.log("The original controller replaces the new integrity failure with the cancelled start's old ENOENT.")
+          JS
+          git diff --exit-code
+      - name: Run the original required changed-code gate
+        if: runner.os == 'Linux'
+        run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=1 --timeout=20 | tee "$RUNNER_TEMP/plugin-preparation-changed-gate.log"
+      - name: Execute the unmodified pre-commit hook
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name "Orca validation"
+          git config user.email "validation@example.invalid"
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: validate plugin preparation cancellation" | tee "$RUNNER_TEMP/plugin-preparation-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Verify unchanged production source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: plugin-preparation-${{ runner.os }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/plugin-preparation-*.log
+            ${{ runner.temp }}/plugin-preparation-*.json
