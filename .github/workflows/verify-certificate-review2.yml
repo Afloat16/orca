@@ -1,0 +1,121 @@
+name: Verify certificate review recovery and lifecycle
+on:
+  push:
+    branches: [validate/ssh-certificates-review2-66970-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: ac4a688df59a5d502f4ed9ae3783374fcfacb595
+      SOURCE_TREE: ad3acf6ff191a2c29c7f5fc21565c60bbb3758fc
+      BASE_SHA: e6b1b8206f0501a673bdf7a04ac7df4148593356
+      PREVIOUS_SHA: 558f801cee62eb56afb4991c9bc7256d91800d2a
+    steps:
+      - name: Checkout validation fixtures
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 16
+          persist-credentials: false
+      - name: Preserve isolated probes and select exact production source
+        run: |
+          cp .github/validation/ssh-certificate-authentication.test.ts "$RUNNER_TEMP/"
+          cp .github/validation/ssh-certificate-discovery.test.ts "$RUNNER_TEMP/"
+          git checkout --detach "$SOURCE_SHA"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git merge-base --is-ancestor "$BASE_SHA" "$SOURCE_SHA"
+          git diff --exit-code
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Run original required changed-code gate
+        if: runner.os == 'Linux'
+        run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/certificate-changed-gate.log"
+      - name: Exercise existing SSH behavior
+        run: pnpm test src/main/ssh/ --maxWorkers=2 | tee "$RUNNER_TEMP/certificate-ssh-tests.log"
+      - name: Execute the unmodified pre-commit hook
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name "Orca validation"
+          git config user.email "validation@example.invalid"
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: validate OpenSSH certificate authentication" | tee "$RUNNER_TEMP/certificate-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Verify real certificate file discovery on this OS
+        run: |
+          ORCA_CERT_PROBE=src/main/ssh/system-transport/ssh-certificate-discovery.test.ts
+          trap 'rm -f "$ORCA_CERT_PROBE"' EXIT
+          cp "$RUNNER_TEMP/ssh-certificate-discovery.test.ts" "$ORCA_CERT_PROBE"
+          pnpm test "$ORCA_CERT_PROBE" --maxWorkers=2 | tee "$RUNNER_TEMP/certificate-discovery.log"
+      - name: Verify real certificate authentication, challenge order, paths and disconnect
+        if: runner.os == 'Linux'
+        run: |
+          sudo mkdir -p /run/sshd
+          test -x /usr/sbin/sshd
+          cat > "$RUNNER_TEMP/sshd-fixture" <<'SH'
+          #!/bin/sh
+          sudo -n /usr/sbin/sshd "$@" &
+          fixture_pid=$!
+          trap 'sudo -n kill -TERM "$fixture_pid" 2>/dev/null || true; wait "$fixture_pid" 2>/dev/null || true' TERM INT EXIT
+          wait "$fixture_pid"
+          SH
+          chmod +x "$RUNNER_TEMP/sshd-fixture"
+          export ORCA_CERT_TEST_SSHD_PATH="$RUNNER_TEMP/sshd-fixture"
+          ORCA_CERT_PROBE=src/main/ssh/connection/ssh-certificate-authentication.test.ts
+          trap 'git restore --source="$SOURCE_SHA" --staged --worktree -- src/main/ssh; rm -f "$ORCA_CERT_PROBE"' EXIT
+          cp "$RUNNER_TEMP/ssh-certificate-authentication.test.ts" "$ORCA_CERT_PROBE"
+          git restore --source="$PREVIOUS_SHA" --staged --worktree -- src/main/ssh
+          set +e
+          pnpm test "$ORCA_CERT_PROBE" --maxWorkers=2 -t "^(?!.*late certificate discovery)" --reporter=json --outputFile="$RUNNER_TEMP/certificate-baseline.json" 2>&1 | tee "$RUNNER_TEMP/certificate-baseline.log"
+          baseline_exit=${PIPESTATUS[0]}
+          set -e
+          test "$baseline_exit" -eq 1
+          node -e 'const fs=require("node:fs");const r=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+"/certificate-baseline.json","utf8"));const failed=r.testResults.flatMap(x=>x.assertionResults).filter(t=>t.status==="failed");console.log(JSON.stringify(failed.map(t=>({name:t.fullName,failures:t.failureMessages}))));if(r.numTotalTests!==19||r.numPendingTests!==2||r.numFailedTests!==5||!failed.every(t=>/accepted Orca store key|percent-k semantics|before an alternative first-factor|unlocked-agent requirement|requires a certificate plus/.test(t.fullName)))throw Error(JSON.stringify(r));console.log("Previous head: five actual certificate path/order/diagnostic/lifecycle regressions reproduced; twelve controls passed.")'
+          git restore --source="$SOURCE_SHA" --staged --worktree -- src/main/ssh
+          pnpm test "$ORCA_CERT_PROBE" --maxWorkers=2 --reporter=json --outputFile="$RUNNER_TEMP/certificate-fixed.json" 2>&1 | tee "$RUNNER_TEMP/certificate-fixed.log"
+          node -e 'const fs=require("node:fs");const r=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+"/certificate-fixed.json","utf8"));if(r.numTotalTests!==19||r.numPassedTests!==19||r.numFailedTests!==0)throw Error(JSON.stringify(r));console.log("Fixed: all nineteen certificate, password, challenge, host-trust and lifecycle controls passed.")'
+      - name: Verify unchanged production source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: openssh-certificate-${{ runner.os }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/certificate-*.log
+            ${{ runner.temp }}/certificate-*.json
+
