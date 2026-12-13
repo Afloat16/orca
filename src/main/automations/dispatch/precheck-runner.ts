@@ -248,6 +248,8 @@ function runSshChannelPrecheck(args: {
 
     timeout = setTimeout(() => {
       timedOut = true
+      // A remote close acknowledgement must not extend the precheck deadline.
+      settle(null, `Precheck timed out after ${precheck.timeoutSeconds}s.`)
       channel.close()
     }, timeoutMs)
 
