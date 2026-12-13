@@ -1,0 +1,49 @@
+name: Observe Usage options pointer crossing
+on:
+  push:
+    branches: ['validate/usage-options-baseline-67123-20261213']
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_FIXTURES_BROWSER: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      - name: Retain diagnostic outside the production checkout
+        run: cp .github/validation/usage-options-diagnostic.mjs "$RUNNER_TEMP/usage-options-diagnostic.mjs"
+      - name: Use unchanged upstream source
+        run: git checkout --detach 088a768705e963c83ff23fbd18704c238f75be2f
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v5
+      - name: Install frozen repository dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Start the real component fixture explorer
+        shell: bash
+        run: |
+          pnpm exec vite --config config/vite.fixtures.config.ts --host 127.0.0.1 --port 5197 --strictPort > "$RUNNER_TEMP/usage-options-vite.log" 2>&1 &
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:5197/fixtures.html > /dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/usage-options-vite.log"
+          exit 1
+      - name: Move the real pointer from the menu button into its portaled options
+        run: node "$RUNNER_TEMP/usage-options-diagnostic.mjs" baseline
+      - name: Preserve observed evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: usage-options-baseline
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/orca67123-*.png
+            ${{ runner.temp }}/orca67123-*.json
+            ${{ runner.temp }}/usage-options-vite.log
