@@ -8,47 +8,46 @@ jobs:
   probe:
     runs-on: windows-2025
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        placement: [baseline, before-console]
     env:
       CARGO_INCREMENTAL: '0'
-      VARIANT: ${{ matrix.placement }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          fetch-depth: 2
-      - name: Verify unchanged source and apply isolated causal variant
+          fetch-depth: 3
+      - name: Verify production source remains unchanged
         shell: python
         run: |
-          import os, pathlib, subprocess
+          import subprocess
           base = '088a768705e963c83ff23fbd18704c238f75be2f'
-          assert subprocess.check_output(['git','rev-parse','HEAD^'], text=True).strip() == base
           changed = subprocess.check_output(['git','diff','--name-only',base,'HEAD'], text=True).splitlines()
-          assert set(changed) == {'.github/workflows/interrupt-research.yml', 'config/scripts/probes/windows-startup-interrupt.py'}, changed
-          p = pathlib.Path('native/orca-terminal-host/src/windows_conpty.rs')
-          source = p.read_text()
-          needle = '        unsafe {\n            SetConsoleCtrlHandler(None, 0);\n        }\n'
-          assert source.count(needle) == 1
-          if os.environ['VARIANT'] == 'before-console':
-              source = source.replace(needle, '')
-              point = '        let mut master_slot: Option<WinConPtyMaster> = None;'
-              assert source.count(point) == 1
-              source = source.replace(point, needle + point)
-              p.write_text(source)
-          print('Base', base, 'variant', os.environ['VARIANT'])
+          expected = {'.github/workflows/interrupt-research.yml', 'config/scripts/probes/windows-startup-interrupt.py', 'config/scripts/probes/windows-startup-interrupt-node.cjs'}
+          assert set(changed) == expected, changed
+          print('Unchanged production base', base)
       - name: Build real native host
         shell: pwsh
         run: cargo build --manifest-path native/orca-terminal-host/Cargo.toml --locked
-      - name: Probe early interrupt and ready command interrupt
+      - name: Probe first-output versus prompt-ready interrupt
         shell: pwsh
         run: |
-          python config/scripts/probes/windows-startup-interrupt.py native/orca-terminal-host/target/debug/orca-terminal-host.exe "$env:VARIANT" | Tee-Object -FilePath "probe-$env:VARIANT.jsonl"
+          python config/scripts/probes/windows-startup-interrupt.py native/orca-terminal-host/target/debug/orca-terminal-host.exe baseline-first-output | Tee-Object -FilePath probe-rust.jsonl
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Install isolated control implementation
+        shell: pwsh
+        run: npm install --prefix "$env:RUNNER_TEMP/orca-pty-probe" --no-save node-pty@1.1.0
+      - name: Probe detached node-pty control
+        shell: python
+        run: |
+          import subprocess
+          with open('probe-node-pty.jsonl', 'w', encoding='utf8') as output:
+              result = subprocess.run(['node', 'config/scripts/probes/windows-startup-interrupt-node.cjs'], creationflags=subprocess.CREATE_NEW_PROCESS_GROUP, stdout=output, text=True)
+          print(open('probe-node-pty.jsonl', encoding='utf8').read())
+          result.check_returncode()
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: interrupt-probe-${{ matrix.placement }}
+          name: interrupt-first-output-controls
           path: probe-*.jsonl

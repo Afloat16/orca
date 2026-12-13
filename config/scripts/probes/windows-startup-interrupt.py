@@ -115,7 +115,11 @@ def trial(executable, trial_id, delay, variant):
         host.call(op='spawn', ptyId=1, file='powershell.exe',
                   args=['-NoLogo', '-NoProfile'], cols=80, rows=24)
         spawn_ms = round((time.monotonic() - started) * 1000, 1)
-        if delay is None:
+        if delay == 'first-output':
+            deadline = time.monotonic() + 15
+            while not host.output.get(1) and 1 not in host.exits and time.monotonic() < deadline:
+                host.step(0.05)
+        elif delay is None:
             host.wait(1, b'PS ', 15)
         else:
             time.sleep(delay)
@@ -127,7 +131,7 @@ def trial(executable, trial_id, delay, variant):
             alive = host.wait(1, b'PROBE-ALIVE', timeout=15)
         else:
             alive = False
-        print(json.dumps(dict(variant=variant, trial=trial_id, delay_ms=None if delay is None else delay*1000,
+        print(json.dumps(dict(variant=variant, trial=trial_id, delay_ms=delay if delay is None or isinstance(delay, str) else delay*1000,
             spawn_ms=spawn_ms, bytes_before=before, alive=alive,
             exit=host.exits.get(1), bytes=len(host.output.get(1,b'')),
             tail=host.output.get(1,b'')[-200:].decode(errors='replace'))), flush=True)
@@ -151,6 +155,6 @@ def command_interrupt(executable, variant):
 
 if __name__ == '__main__':
     executable, variant = sys.argv[1:]
-    for trial_id, delay in enumerate([0, 0, 0.05, 0.15, None]):
+    for trial_id, delay in enumerate([0, 'first-output', 'first-output', 'first-output', None]):
         trial(executable, trial_id, delay, variant)
     command_interrupt(executable, variant)
