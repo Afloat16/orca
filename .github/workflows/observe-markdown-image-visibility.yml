@@ -21,6 +21,7 @@ jobs:
           cp .github/validation/MarkdownImageVisibility.fixture.tsx "$RUNNER_TEMP/MarkdownImageVisibility.fixture.tsx"
       - name: Use unchanged upstream source and register the real component fixture
         run: |
+          git fetch --no-tags --depth=1 origin 088a768705e963c83ff23fbd18704c238f75be2f
           git checkout --detach 088a768705e963c83ff23fbd18704c238f75be2f
           cp "$RUNNER_TEMP/MarkdownImageVisibility.fixture.tsx" src/renderer/src/components/native-chat/media/images/NativeChatMarkdownImageVisibility.fixture.tsx
       - uses: actions/setup-node@v6
