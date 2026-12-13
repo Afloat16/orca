@@ -23,11 +23,12 @@ jobs:
       BASE_SHA: 088a768705e963c83ff23fbd18704c238f75be2f
       SMOKE: src/main/agent-cli-update/agent-cli-silent-download.validation.test.ts
       CLIENT: src/shared/agent-launch/installation/agent-cli-update-runs.ts
+      ORCA_SILENT_UPDATER_CLEANUP: ${{ runner.temp }}/silent-update-fixture-directories.jsonl
     steps:
       - name: Checkout validation harness
         uses: actions/checkout@v6
         with:
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - name: Preserve disposable harness and select exact production source
         run: |
@@ -115,6 +116,24 @@ jobs:
           test ! -e "$SMOKE"
           git diff --exit-code
           git diff --cached --exit-code
+      - name: Remove disposable fixture directories after the test worker exits
+        if: always()
+        run: |
+          node <<'JS'
+          const fs = require('node:fs/promises')
+          const path = require('node:path')
+          ;(async () => {
+            let lines
+            try { lines = await fs.readFile(process.env.ORCA_SILENT_UPDATER_CLEANUP, 'utf8') }
+            catch (error) { if (error.code === 'ENOENT') return; throw error }
+            for (const line of lines.trim().split('\n')) {
+              const directory = JSON.parse(line)
+              if (!path.basename(directory).startsWith('orca-silent-updater-')) throw Error('Unexpected fixture directory')
+              await fs.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+            }
+            console.log('Removed every disposable updater directory after the test worker released its handles.')
+          })().catch(error => { console.error(error); process.exitCode = 1 })
+          JS
       - name: Upload evidence
         if: always()
         uses: actions/upload-artifact@v7

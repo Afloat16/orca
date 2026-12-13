@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -44,7 +44,11 @@ afterEach(async () => {
     const pid = Number(readFileSync(join(root, 'ready'), 'utf8'))
     if (alive(pid)) process.kill(pid, 'SIGKILL')
   }
-  if (root) await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  if (root) {
+    const cleanup = process.env.ORCA_SILENT_UPDATER_CLEANUP
+    if (cleanup) appendFileSync(cleanup, JSON.stringify(root) + '\n')
+    else await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  }
 })
 
 async function exercise(agent: AgentCliUpdateAgent, minutes: number, release: boolean, npm = false) {
