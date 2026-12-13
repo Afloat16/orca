@@ -29,6 +29,8 @@ jobs:
       - uses: pnpm/action-setup@v5
       - name: Install frozen repository dependencies
         run: pnpm install --frozen-lockfile
+      - name: Install the isolated browser video helper
+        run: pnpm exec playwright install ffmpeg
       - name: Start the real component fixture explorer
         shell: bash
         run: |
