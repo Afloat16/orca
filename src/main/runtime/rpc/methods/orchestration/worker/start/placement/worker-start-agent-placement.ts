@@ -3,7 +3,6 @@ import type { RuntimeTerminalCreate } from '../../../../../../../../shared/termi
  * Keep worker lineage/effects and background presentation in factories; caller passes the pre-decided mode.
  * Structured create refusals fail start through the worker error contract instead of silently downgrading. */
 
-import type { AgentLaunchPreferences } from '../../../../../../../../shared/agent-session/lifecycle/operations/agent-session-host-authority'
 import type { TuiAgent } from '../../../../../../../../shared/agent-launch/catalog/tui-agent'
 import type { CoordinatorChatPermission } from '../worker-chat-permission'
 import { executeAgentLaunch } from '../../../../../../../agent-launch/agent-launch-executor'
@@ -20,7 +19,8 @@ import type { ReopenedWorker, WorkerFollowUp } from '../../follow-up/worker-foll
 import {
   joinWorkerStartWarnings,
   structuredWorkerLaunchReceipt,
-  type OrchestrationWorkerLaunchReceipt
+  type OrchestrationWorkerLaunchReceipt,
+  type WorkerLaunchPreferences
 } from '../launch/worker-launch-preferences'
 import { recordWorkerLaunchObservation } from '../../../../../../orchestration/workers/launch/worker-launch-observation'
 import { resolveWorkerPlacementStartupPrompt } from '../launch/windows-worker-startup-prompt'
@@ -63,10 +63,7 @@ type WorkerAgentPlacementArgs = {
   mode: WorkerStartModeReceipt
   parentPermission: CoordinatorChatPermission | undefined
   agent: TuiAgent | undefined
-  launch: {
-    preferences: AgentLaunchPreferences | undefined
-    receipt: OrchestrationWorkerLaunchReceipt
-  }
+  launch: WorkerLaunchPreferences
   effects: WorkerEffect[]
   /** Attributes a throw to the step that was running, the way the caller's own stages do. */
   onStage: (stage: string) => void

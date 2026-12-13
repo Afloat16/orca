@@ -13,6 +13,7 @@ import { lazyZodSchema } from '../../../../../../../../shared/schema/lazy-zod-sc
 import type { OrcaRuntimeService } from '../../../../../../orca-runtime'
 import type { AgentMessageSender } from '../../../../../../../../shared/agent-session/journal/agent-session-message-source'
 import { OrchestrationError } from '../../../../../../orchestration/orchestration-error'
+import type { AgentSessionOptionCatalog } from '../../../../../../../../shared/agent-session/options/catalog-providers/agent-session-option-catalog-types'
 
 export type OrchestrationWorkerLaunchSelection = {
   agent: TuiAgent | null
@@ -23,6 +24,14 @@ export type OrchestrationWorkerLaunchSelection = {
 export type OrchestrationWorkerLaunchReceipt = {
   requested: OrchestrationWorkerLaunchSelection
   effective: OrchestrationWorkerLaunchSelection | null
+}
+
+export type WorkerLaunchPreferences = {
+  preferences: AgentLaunchPreferences | undefined
+  receipt: OrchestrationWorkerLaunchReceipt
+  /** Main-internal context; only the receipt is recorded or returned to a caller. */
+  launchCatalog?: AgentSessionOptionCatalog
+  warning?: string
 }
 
 export function createWorkerLaunchReceipt(args: {
@@ -110,12 +119,9 @@ export function settleWorkerLaunchPreferencesForMode(
   agent: TuiAgent | undefined,
   mode: 'structured' | 'terminal',
   inheritedLaunchPreferences: boolean | undefined,
-  launch: {
-    preferences: AgentLaunchPreferences | undefined
-    receipt: OrchestrationWorkerLaunchReceipt
-  },
+  launch: WorkerLaunchPreferences,
   warning: string | undefined
-) {
+): { launch: WorkerLaunchPreferences; warning: string | undefined } {
   if (
     !agent ||
     mode === 'structured' ||
@@ -144,12 +150,9 @@ export function resolveWorkerLaunchPreferences(args: {
   surface?: AgentLaunchSurface
   model?: string
   effort?: string
+  launchCatalog?: AgentSessionOptionCatalog
   inheritedLaunchPreferences?: boolean
-}): {
-  preferences: AgentLaunchPreferences | undefined
-  receipt: OrchestrationWorkerLaunchReceipt
-  warning?: string
-} {
+}): WorkerLaunchPreferences {
   const checked = checkAgentLaunchModelPreferences(args)
   if ('refusal' in checked) {
     if (args.inheritedLaunchPreferences && (args.model || args.effort)) {
@@ -164,7 +167,8 @@ export function resolveWorkerLaunchPreferences(args: {
   const { preferences } = checked
   return {
     preferences,
-    receipt: createWorkerLaunchReceipt({ agent: args.agent, ...preferences })
+    receipt: createWorkerLaunchReceipt({ agent: args.agent, ...preferences }),
+    ...(args.launchCatalog ? { launchCatalog: args.launchCatalog } : {})
   }
 }
 
@@ -218,7 +222,13 @@ export function resolveFederatedWorkerLaunchPreferences(args: {
   let { model, effort } = params
   let warning: string | undefined
   const tuiAgent = isTuiAgent(params.agent) ? params.agent : null
-  if ((model || effort) && tuiAgent && (tuiAgent !== 'opencode' || createsWorktree)) {
+  const waitsForGrokCatalog = tuiAgent === 'grok' && model && effort && !createsWorktree
+  if (
+    (model || effort) &&
+    tuiAgent &&
+    !waitsForGrokCatalog &&
+    (tuiAgent !== 'opencode' || createsWorktree)
+  ) {
     const checked = checkAgentLaunchModelPreferences({
       agent: tuiAgent,
       createsWorktree,

@@ -188,6 +188,7 @@ async function buildRuntimeAgentTerminalStartupOptions(
         ...(opts.extraAgentArgs !== undefined ? { extraAgentArgs: opts.extraAgentArgs } : {}),
         shell: agentLaunchQuotingShell(runtime),
         sessionOptions: sessionOptions ?? host.toSessionOptions(opts.launchPreferences),
+        launchCatalog: opts.launchCatalog,
         ...(opts.suppressStartupUpdatePrompt ? { suppressStartupUpdatePrompt: true } : {})
       }),
       opts.env?.PATH
@@ -242,8 +243,9 @@ async function buildRuntimeAgentTerminalStartupOptions(
 
   // Account routing rides over the plan's own env, as a local launch's auth patch does.
   const env = opts.accountEnv ? { ...startupPlan.env, ...opts.accountEnv } : startupPlan.env
+  const { launchCatalog: _launchCatalog, ...createdOptions } = opts
   return {
-    ...opts,
+    ...createdOptions,
     command: startupPlan.launchCommand,
     ...(env ? { env } : {}),
     launchConfig: startupPlan.launchConfig,

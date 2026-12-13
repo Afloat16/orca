@@ -16,6 +16,7 @@ import { buildSleepingAgentLaunchConfig } from '../../agent-session/lifecycle/re
 import { planHermesStartupQuery } from './hermes-startup-query'
 import { inlineAgentDraftFitsPlatform } from './agent-draft-platform-limit'
 import type { TuiAgent } from '../catalog/tui-agent'
+import type { AgentSessionOptionCatalog } from '../../agent-session/options/catalog-providers/agent-session-option-catalog-types'
 import type { SessionOptionValue } from '../../native-chat/input/native-chat-session-options'
 import { resolveAgentLaunchCommand } from './tui-agent-launch-command'
 import { withPlanPowerShellCallOperator } from './powershell-call-operator'
@@ -47,6 +48,7 @@ type AgentStartupPlanArgs = {
   agentEnv?: Record<string, string> | null
   sessionOptions?: Record<string, SessionOptionValue>
   sessionOptionsOverrideAgentArgs?: boolean
+  launchCatalog?: AgentSessionOptionCatalog
   /** Remote Linux deploys orca, so skip the local-only orca-ide rename. */
   isRemote?: boolean
   /** Orca types into this launch after start, so a startup update prompt would take that input. */
@@ -71,6 +73,7 @@ function planAgentStartup(args: AgentStartupPlanArgs): AgentStartupPlan | null {
     agentArgs: usesQuery ? null : args.agentArgs,
     sessionOptions: args.sessionOptions,
     sessionOptionsOverrideAgentArgs: args.sessionOptionsOverrideAgentArgs,
+    launchCatalog: args.launchCatalog,
     isRemote: args.isRemote,
     suppressStartupUpdatePrompt: args.suppressStartupUpdatePrompt
   })
@@ -236,6 +239,7 @@ export function buildAgentDraftLaunchPlan(args: {
   agentEnv?: Record<string, string> | null
   sessionOptions?: Record<string, SessionOptionValue>
   sessionOptionsOverrideAgentArgs?: boolean
+  launchCatalog?: AgentSessionOptionCatalog
   isRemote?: boolean
 }): AgentDraftLaunchPlan | null {
   const { agent, draft, cmdOverrides, platform } = args
@@ -253,6 +257,7 @@ export function buildAgentDraftLaunchPlan(args: {
     agentArgs: args.agentArgs,
     sessionOptions: args.sessionOptions,
     sessionOptionsOverrideAgentArgs: args.sessionOptionsOverrideAgentArgs,
+    launchCatalog: args.launchCatalog,
     isRemote: args.isRemote
   })
   if (!baseCommand.ok) {

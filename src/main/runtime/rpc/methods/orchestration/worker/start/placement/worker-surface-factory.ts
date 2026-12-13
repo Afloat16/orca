@@ -1,5 +1,5 @@
 import type { RuntimeTerminalCreate } from '../../../../../../../../shared/terminal/runtime/runtime-terminal-create-contract'
-import type { AgentLaunchPreferences } from '../../../../../../../../shared/agent-session/lifecycle/operations/agent-session-host-authority'
+import type { WorkerLaunchPreferences } from '../launch/worker-launch-preferences'
 import type { TuiAgent } from '../../../../../../../../shared/agent-launch/catalog/tui-agent'
 import { workerTabPerson } from '../../../../../../../bots/team-share/chat-tab-person'
 import type { AgentLaunchSurfaceFactory } from '../../../../../../../agent-launch/agent-launch-surface-factories'
@@ -22,7 +22,7 @@ type WorkerSurfaceFactoryArgs = {
   dispatchId: string
   taskId: string
   parentPermission?: CoordinatorChatPermission
-  launch: { preferences?: AgentLaunchPreferences }
+  launch: WorkerLaunchPreferences
   effects: WorkerEffect[]
 }
 
@@ -72,6 +72,7 @@ export function workerSurfaceFactory(
         worktreeId,
         agent,
         ...(args.launch.preferences ? { launchPreferences: args.launch.preferences } : {}),
+        ...(args.launch.launchCatalog ? { launchCatalog: args.launch.launchCatalog } : {}),
         ...(startupPrompt ? { startupPrompt } : {}),
         ...(onStartupPromptCarry ? { onStartupPromptCarry } : {}),
         taskId: args.taskId,

@@ -22,6 +22,7 @@ import {
   resolveWorkerLaunchPreferences
 } from './worker-launch-preferences'
 import type { WorkerStartInput } from '../worker-start-input'
+import type { AgentSessionOptionCatalog } from '../../../../../../../../shared/agent-session/options/catalog-providers/agent-session-option-catalog-types'
 
 type WorkerStartLaunch = ReturnType<typeof resolveWorkerLaunchPreferences>
 
@@ -93,6 +94,7 @@ export async function prepareLocalWorkerStart(args: {
   createsWorktree: boolean
   runtime: OrcaRuntimeService
   openCodeModelLaunchSupported?: boolean
+  launchCatalog?: AgentSessionOptionCatalog
 }): Promise<{ agent: TuiAgent | undefined; launch: WorkerStartLaunch }> {
   const { params, createsWorktree, runtime } = args
   assertWorkerLaunchPreferencesCreateTerminal(params)
@@ -114,6 +116,7 @@ export async function prepareLocalWorkerStart(args: {
   return resolveWorkerStartAgent({
     runtime,
     openCodeModelLaunchSupported: args.openCodeModelLaunchSupported,
+    launchCatalog: args.launchCatalog,
     createsWorktree,
     terminal: params.terminal,
     agent: params.agent,
@@ -129,6 +132,7 @@ export async function prepareFederationAttachmentWorkerStart(args: {
   createsWorktree: boolean
   runtime: OrcaRuntimeService
   openCodeModelLaunchSupported?: boolean
+  launchCatalog?: AgentSessionOptionCatalog
 }): Promise<{ agent: TuiAgent | undefined; launch: WorkerStartLaunch }> {
   const { params, createsWorktree, runtime } = args
   assertWorkerLaunchPreferencesCreateTerminal(params)
@@ -159,6 +163,7 @@ export async function prepareFederationAttachmentWorkerStart(args: {
   return resolveWorkerStartAgent({
     runtime,
     openCodeModelLaunchSupported: args.openCodeModelLaunchSupported,
+    launchCatalog: args.launchCatalog,
     createsWorktree,
     surface: 'terminal',
     terminal: params.terminal,
@@ -173,6 +178,7 @@ export async function prepareFederationAttachmentWorkerStart(args: {
 async function resolveWorkerStartAgent(args: {
   runtime: OrcaRuntimeService
   openCodeModelLaunchSupported?: boolean
+  launchCatalog?: AgentSessionOptionCatalog
   createsWorktree: boolean
   surface?: AgentLaunchSurface
   terminal?: string
@@ -217,6 +223,7 @@ async function resolveWorkerStartAgent(args: {
       launch: resolveWorkerLaunchPreferences({
         agent,
         openCodeModelLaunchSupported: args.openCodeModelLaunchSupported,
+        launchCatalog: args.launchCatalog,
         createsWorktree: args.createsWorktree,
         ...(args.surface ? { surface: args.surface } : {}),
         model: args.model,

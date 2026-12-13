@@ -26,6 +26,7 @@ import {
   type AgentStartupShell
 } from './tui-agent-startup-shell'
 import type { TuiAgent } from '../catalog/tui-agent'
+import type { AgentSessionOptionCatalog } from '../../agent-session/options/catalog-providers/agent-session-option-catalog-types'
 import {
   STARTUP_UPDATE_PROMPT_SUPPRESSION_ARGS,
   STARTUP_UPDATE_PROMPT_SUPPRESSION_ENV
@@ -87,6 +88,7 @@ export function resolveAgentLaunchCommand(args: {
   agentArgs?: string | null
   sessionOptions?: Record<string, SessionOptionValue>
   sessionOptionsOverrideAgentArgs?: boolean
+  launchCatalog?: AgentSessionOptionCatalog
   isRemote?: boolean
   /** Launch-only, like session options: a resumed session must not inherit it. */
   suppressStartupUpdatePrompt?: boolean
@@ -132,7 +134,8 @@ export function resolveAgentLaunchCommand(args: {
     !args.sessionOptionsOverrideAgentArgs,
     trailingTokens.tokens,
     modelContext,
-    effortContext
+    effortContext,
+    args.launchCatalog
   )
   if (override && args.sessionOptionsOverrideAgentArgs) {
     const overrideTokens = tokenizeStartupCommand(override, args.shell)
@@ -146,7 +149,8 @@ export function resolveAgentLaunchCommand(args: {
       false,
       overrideTokens.tokens,
       modelContext,
-      effortContext
+      effortContext,
+      args.launchCatalog
     )
     if (
       Object.entries(resolvedOptions.appliedValues).some(

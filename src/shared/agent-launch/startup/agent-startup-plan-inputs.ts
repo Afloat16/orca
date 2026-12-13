@@ -1,6 +1,7 @@
 import type { GlobalSettings } from '../../settings/global-settings-types'
 import type { SessionOptionValue } from '../../native-chat/input/native-chat-session-options'
 import type { TuiAgent } from '../catalog/tui-agent'
+import type { AgentSessionOptionCatalog } from '../../agent-session/options/catalog-providers/agent-session-option-catalog-types'
 import {
   agentLaunchPermissionSettings,
   resolveTuiAgentLaunchEnv
@@ -33,6 +34,7 @@ export type AgentStartupPlanInputs = {
   shell: AgentStartupShell | undefined
   isRemote: boolean
   sessionOptions?: Record<string, SessionOptionValue>
+  launchCatalog?: AgentSessionOptionCatalog
   sessionOptionsOverrideAgentArgs: boolean
   suppressStartupUpdatePrompt?: boolean
 }
@@ -50,6 +52,7 @@ export function resolveAgentStartupPlanInputs(args: {
   /** Pass the actual PTY shell; omission is valid only when the Settings shell is what the PTY receives. */
   shell: AgentStartupShell | undefined
   sessionOptions?: Readonly<Record<string, SessionOptionValue>> | undefined
+  launchCatalog?: AgentSessionOptionCatalog
   sessionOptionsYieldToAgentArgs?: boolean
   /** Orca types into this launch after start (worker, automation, handoff), not a user. */
   suppressStartupUpdatePrompt?: boolean
@@ -83,6 +86,7 @@ export function resolveAgentStartupPlanInputs(args: {
     isRemote,
     sessionOptionsOverrideAgentArgs: false,
     ...options,
+    ...(args.launchCatalog ? { launchCatalog: args.launchCatalog } : {}),
     ...(args.suppressStartupUpdatePrompt ? { suppressStartupUpdatePrompt: true } : {})
   }
 }

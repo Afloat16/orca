@@ -6,8 +6,9 @@ import type {
 import { englishTranslate, type CopyTranslate } from '../../../i18n/english-translate'
 import { agentChoiceCliApply } from '../../../agent-launch/choices/agent-choice-cli-apply'
 import { parseGrokModelList } from '../model-catalog/grok-model-list-probe'
+import type { AgentSessionModelOption } from '../model-catalog/agent-session-model-option'
 
-// Omit none (untranslated), minimal and max (never advertised by a grok menu) from the canonical effort ladder.
+// Static fallback for built-in models; a discovered BYOK menu may advertise other efforts.
 const GROK_EFFORT_CHOICES = [
   { value: 'low', label: 'Low' },
   { value: 'medium', label: 'Medium' },
@@ -97,6 +98,35 @@ export const GROK_SESSION_OPTION_CATALOG: AgentSessionOptionCatalog = {
   // Match the CLI's reported Default model and (default) row marker.
   defaultModelIsCliDefault: true,
   listModels: { command: 'grok models', parse: parseGrokCatalogModels }
+}
+
+/** One launch uses the execution host's advertised menu without changing the static fallback. */
+export function grokLaunchCatalogForModel(
+  model: AgentSessionModelOption
+): AgentSessionOptionCatalog {
+  const effort = grokEffort('xhigh')
+  return {
+    ...GROK_SESSION_OPTION_CATALOG,
+    models: [
+      {
+        id: model.id,
+        label: model.label,
+        options: [
+          {
+            ...effort,
+            kind: {
+              type: 'select',
+              choices: model.efforts,
+              defaultValue:
+                model.efforts.find((choice) => choice.value === model.defaultEffort)?.value ??
+                model.efforts[0]?.value ??
+                ''
+            }
+          }
+        ]
+      }
+    ]
+  }
 }
 
 export function translateGrokBuiltinModelDescription(

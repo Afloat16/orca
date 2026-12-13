@@ -5,6 +5,7 @@ import {
   type NewChatTabPerson
 } from '../../../../../../../bots/team-share/teammate-rules'
 import type { AgentLaunchPreferences } from '../../../../../../../../shared/agent-session/lifecycle/operations/agent-session-host-authority'
+import type { AgentSessionOptionCatalog } from '../../../../../../../../shared/agent-session/options/catalog-providers/agent-session-option-catalog-types'
 import {
   narrowStructuredLaunchSeedOptions,
   structuredLaunchModelSeedOptions
@@ -85,6 +86,7 @@ export async function createExistingWorktreeWorkerTerminal(args: {
   worktreeId: string
   agent: TuiAgent
   launchPreferences?: AgentLaunchPreferences
+  launchCatalog?: AgentSessionOptionCatalog
   startupPrompt?: string
   onStartupPromptCarry?: (carried: boolean) => void
   taskId: string
@@ -110,6 +112,7 @@ export async function createExistingWorktreeWorkerTerminal(args: {
     ...(args.startupPrompt ? { startupPrompt: args.startupPrompt } : {}),
     ...(args.onStartupPromptCarry ? { onStartupPromptCarry: args.onStartupPromptCarry } : {}),
     ...(args.launchPreferences ? { launchPreferences: args.launchPreferences } : {}),
+    ...(args.launchCatalog ? { launchCatalog: args.launchCatalog } : {}),
     title: `worker-${args.taskId}`,
     // Worker creation is background work and must not pull the sidebar away.
     surfaceOwner: false

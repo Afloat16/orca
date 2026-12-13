@@ -15,6 +15,7 @@ import type { WorkerStartInput } from '../worker-start-input'
 import type { OrcaRuntimeService } from '../../../../../../orca-runtime'
 import { OrchestrationError } from '../../../../../../orchestration/orchestration-error'
 import { OPENCODE_RESUME_PREFERENCES_REFUSAL } from '../../../../../../../../shared/agent-session/lifecycle/operations/agent-session-host-authority'
+import { readWorkerGrokLaunchCatalog } from './worker-grok-model-preflight'
 
 export async function probeWorkerOpenCodeModelLaunchSupport(
   runtime: OrcaRuntimeService,
@@ -71,13 +72,19 @@ export async function resolveLocalWorkerStartLaunch(args: {
       }
     }
   }
+  const launchCatalog = await readWorkerGrokLaunchCatalog(
+    runtime,
+    launchParams,
+    createsWorktree || args.reopensTerminal ? undefined : existingWorktree
+  )
   const prepared = await prepareLocalWorkerStart({
     params: probeDropWarning
       ? { ...launchParams, model: undefined, effort: undefined, inheritedLaunchPreferences: false }
       : launchParams,
     createsWorktree,
     runtime,
-    openCodeModelLaunchSupported
+    openCodeModelLaunchSupported,
+    launchCatalog
   })
   const warning = probeDropWarning ?? prepared.launch.warning
   return { ...prepared, ...(warning ? { warning } : {}) }
@@ -97,5 +104,15 @@ export async function prepareFederationWorkerLaunchOnHost(
     (await probeWorkerOpenCodeModelLaunchSupport(args.runtime, params, {
       worktree: params.worktree
     }))
-  return prepareFederationConfiguredWorkerStart({ ...args, params, openCodeModelLaunchSupported })
+  const launchCatalog = await readWorkerGrokLaunchCatalog(
+    args.runtime,
+    params,
+    args.createsWorktree ? undefined : params.worktree
+  )
+  return prepareFederationConfiguredWorkerStart({
+    ...args,
+    params,
+    openCodeModelLaunchSupported,
+    launchCatalog
+  })
 }

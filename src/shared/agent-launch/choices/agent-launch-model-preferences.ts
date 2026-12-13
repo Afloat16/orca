@@ -10,6 +10,7 @@ import { piModelOptionIdRefusal } from '../../agent-session/options/catalog-prov
 import { resolveAgentSessionOptionLaunch } from '../../agent-session/options/launch/agent-session-option-launch'
 import type { AgentLaunchSurface } from '../contracts/agent-launch-surface'
 import type { TuiAgent } from '../catalog/tui-agent'
+import type { AgentSessionOptionCatalog } from '../../agent-session/options/catalog-providers/agent-session-option-catalog-types'
 
 export const OPENCODE_MODEL_VERSION_REFUSAL =
   'OpenCode cannot safely start with a chosen model on this version. Update OpenCode to a supported release, or omit the model choice.'
@@ -48,6 +49,7 @@ export function checkAgentLaunchModelPreferences(args: {
   surface?: AgentLaunchSurface
   model?: string
   effort?: string
+  launchCatalog?: AgentSessionOptionCatalog
 }): AgentLaunchModelPreferenceCheck {
   if (args.effort && !args.model) {
     return refuse('invalid_argument', '--effort requires --model.')
@@ -68,7 +70,7 @@ export function checkAgentLaunchModelPreferences(args: {
     )
   }
 
-  const catalog = getAgentSessionOptionLaunchCatalog(args.agent)
+  const catalog = args.launchCatalog ?? getAgentSessionOptionLaunchCatalog(args.agent)
   if (!catalog?.supportsWorkerLaunchPreferences) {
     return refuse(
       'invalid_argument',
@@ -110,7 +112,16 @@ export function checkAgentLaunchModelPreferences(args: {
   if (structuredOnly) {
     return { preferences: requested }
   }
-  const resolved = resolveAgentSessionOptionLaunch(args.agent, requested, [], false)
+  const resolved = resolveAgentSessionOptionLaunch(
+    args.agent,
+    requested,
+    [],
+    false,
+    [],
+    undefined,
+    undefined,
+    catalog
+  )
   if (
     resolved.appliedValues.model !== args.model ||
     resolved.appliedValues.effort !== args.effort

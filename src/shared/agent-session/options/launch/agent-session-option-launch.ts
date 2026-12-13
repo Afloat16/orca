@@ -128,7 +128,8 @@ export function resolveAgentSessionOptionLaunch(
   includeCatalogDefaults = true,
   permissionTrailingArgs = trailingAgentArgs,
   modelContext?: string,
-  effortContext?: string
+  effortContext?: string,
+  launchCatalog?: AgentSessionOptionCatalog
 ): ResolvedSessionOptionLaunch {
   const resolved = resolveModelOptionLaunch(
     agent,
@@ -137,7 +138,8 @@ export function resolveAgentSessionOptionLaunch(
     includeCatalogDefaults,
     permissionTrailingArgs,
     modelContext,
-    effortContext
+    effortContext,
+    launchCatalog
   )
   const permission = readLaunchPermissionChoice(values)
   if (!permission || !isTuiAgent(agent) || !agentPermissionHasTerminalChoice(agent, permission)) {
@@ -164,12 +166,13 @@ function resolveModelOptionLaunch(
   includeCatalogDefaults: boolean,
   originalArgs: readonly string[],
   modelContext?: string,
-  effortContext?: string
+  effortContext?: string,
+  launchCatalog?: AgentSessionOptionCatalog
 ): ResolvedSessionOptionLaunch {
   if (!hasAgentModelOptionValues(values)) {
     return { args: [], appliedValues: {} }
   }
-  const catalog = getAgentSessionOptionLaunchCatalog(agent)
+  const catalog = launchCatalog ?? getAgentSessionOptionLaunchCatalog(agent)
   const requestedModelId = typeof values?.model === 'string' ? values.model : null
   const modelId = requestedModelId ?? modelContext ?? null
   if (!catalog || !values) {

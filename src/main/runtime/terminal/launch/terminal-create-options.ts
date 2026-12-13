@@ -7,6 +7,7 @@ import type {
 import type { TuiAgent } from '../../../../shared/agent-launch/catalog/tui-agent'
 import type { AgentLaunchRuntime } from '../../../../shared/agent-launch/startup/agent-launch-runtime'
 import type { SessionOptionValue } from '../../../../shared/native-chat/input/native-chat-session-options'
+import type { AgentSessionOptionCatalog } from '../../../../shared/agent-session/options/catalog-providers/agent-session-option-catalog-types'
 import type {
   AgentLaunchPreferences,
   AgentSessionExecutionClaim
@@ -63,6 +64,8 @@ export type TerminalCreateOptions = {
   accountEnv?: Record<string, string>
   sessionOptions?: Readonly<Record<string, SessionOptionValue>>
   launchPreferences?: AgentLaunchPreferences
+  /** Main-internal preflight catalog, consumed before PTY dispatch. */
+  launchCatalog?: AgentSessionOptionCatalog
   terminalKittyKeyboardProtocol?: boolean
   terminalImageViewerSupported?: boolean
   terminalColorQueryReplies?: TerminalOscColorQueryReplyColors
