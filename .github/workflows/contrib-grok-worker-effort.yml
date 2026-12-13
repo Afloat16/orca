@@ -1,0 +1,86 @@
+name: Verify discovered Grok worker efforts
+on:
+  push:
+    branches: [validate/grok-worker-effort-66935-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: 2a49ba9f0ab919104aab17834e27e73dfd8f82e0
+      SOURCE_TREE: 7466c71b5783adfe7cdacd6cd6856940bc5fe6a8
+      BASE_SHA: d2979b397d862592ada789fef17dcc5b0b1518fe
+    steps:
+      - name: Checkout exact production source
+        uses: actions/checkout@v6
+        with:
+          ref: 2a49ba9f0ab919104aab17834e27e73dfd8f82e0
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify immutable source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git diff --exit-code
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Run original required changed-code gate
+        if: runner.os == 'Linux'
+        run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/grok-worker-effort-changed-gate.log"
+      - name: Exercise worker preferences and actual launch arguments
+        run: pnpm test src/main/runtime/rpc/methods/orchestration/worker/start/worker-grok-model-launch.test.ts src/main/runtime/rpc/methods/orchestration/worker/start/launch/worker-start-validation.test.ts src/main/runtime/rpc/methods/orchestration/worker/start/worker-retry-launch-defaults.test.ts src/shared/agent-launch/choices/agent-launch-model-preferences.test.ts src/shared/agent-launch/startup/tui-agent-startup.test.ts --maxWorkers=2 | tee "$RUNNER_TEMP/grok-worker-effort-tests.log"
+      - name: Execute the unmodified pre-commit hook
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name "Orca validation"
+          git config user.email "validation@example.invalid"
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: validate discovered Grok worker effort menus" | tee "$RUNNER_TEMP/grok-worker-effort-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Verify unchanged production source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: grok-worker-effort-${{ runner.os }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/grok-worker-effort-changed-gate.log
+            ${{ runner.temp }}/grok-worker-effort-tests.log
+            ${{ runner.temp }}/grok-worker-effort-pre-commit.log
+
