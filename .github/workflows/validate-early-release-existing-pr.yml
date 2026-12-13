@@ -1,0 +1,65 @@
+name: Verify early release against existing idle sweep PR
+on:
+  push:
+    branches: [validate/early-release-existing-pr-63991-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      EXISTING_PR_HEAD: b3ab6244e2f1809fc03f648dfa94acdf05810d38
+      EXISTING_PR_TREE: 848fbc433f7a715ae2bc5c526edcf1e54b3740de
+    steps:
+      - name: Checkout comparison fixture
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Preserve fixture and select exact existing PR head
+        run: |
+          cp .github/validation/early-release-provider-wakeup.test.ts "$RUNNER_TEMP/"
+          git checkout --detach "$EXISTING_PR_HEAD"
+          test "$(git rev-parse HEAD^{tree})" = "$EXISTING_PR_TREE"
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Exercise real Codex translation and host release on existing PR
+        run: |
+          ORCA_RELEASE_PROBE=src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-idle-provider-wakeup.test.ts
+          trap 'rm -f "$ORCA_RELEASE_PROBE"' EXIT
+          test ! -e "$ORCA_RELEASE_PROBE"
+          cp "$RUNNER_TEMP/early-release-provider-wakeup.test.ts" "$ORCA_RELEASE_PROBE"
+          set +e
+          pnpm test "$ORCA_RELEASE_PROBE" --maxWorkers=2 --reporter=json --outputFile="$RUNNER_TEMP/early-release-existing-pr.json" 2>&1 | tee "$RUNNER_TEMP/early-release-existing-pr.log"
+          suite_exit=${PIPESTATUS[0]}
+          set -e
+          test "$suite_exit" -eq 1
+          node -e 'const fs=require("node:fs");const r=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+"/early-release-existing-pr.json","utf8"));const f=r.testResults.flatMap(x=>x.assertionResults).filter(x=>x.status==="failed");if(r.numTotalTests!==2||r.numFailedTests!==2||f.length!==2||!f.every(x=>x.fullName.includes("during early release")&&x.failureMessages.some(m=>m.includes("expected undefined to be"))))throw Error(JSON.stringify(r));console.log("Existing PR #58073 exact head: both early-release races still retire the new running turn; periodic-sweep protection does not cover this path.")'
+      - name: Verify unchanged existing PR source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXISTING_PR_HEAD"
+          test "$(git rev-parse HEAD^{tree})" = "$EXISTING_PR_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload comparison evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: early-release-existing-pr-comparison
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/early-release-existing-pr.log
+            ${{ runner.temp }}/early-release-existing-pr.json
