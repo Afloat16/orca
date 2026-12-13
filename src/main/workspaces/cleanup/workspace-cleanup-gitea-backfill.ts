@@ -30,7 +30,7 @@ const MAX_READS_PER_PASS = 16
 const READ_CONCURRENCY = 2
 const WAIT_MS = 10_000
 // Only a cursor survives a pass; provider answers are never persisted as GitHub cache entries.
-const nextTargetByRuntime = new WeakMap<WorkspaceCleanupGiteaRuntime, number>()
+const nextTargetByRuntime = new WeakMap<WorkspaceCleanupGiteaRuntime, { next: number }>()
 
 /** Read explicit local Gitea/Forgejo links before the offline Git scan, including headless hosts. */
 export async function readWorkspaceCleanupGiteaReviews(args: {
@@ -87,12 +87,15 @@ export async function readWorkspaceCleanupGiteaReviews(args: {
   }
   const uniqueTargets = [...grouped.values()]
   const rotate = args.rotate ?? !selected
-  const start = rotate ? (nextTargetByRuntime.get(runtime) ?? 0) % uniqueTargets.length : 0
+  const start = rotate ? (nextTargetByRuntime.get(runtime)?.next ?? 0) % uniqueTargets.length : 0
   const ordered = [...uniqueTargets.slice(start), ...uniqueTargets.slice(0, start)]
   // A selected folder must cover every member; the shared deadline still bounds the pass.
   const batch = selected ? ordered : ordered.slice(0, MAX_READS_PER_PASS)
+  const rotation = { next: (start + 1) % uniqueTargets.length }
+  let completed = 0
   if (rotate) {
-    nextTargetByRuntime.set(runtime, (start + batch.length) % uniqueTargets.length)
+    // Reserve before awaiting; an older pass must not overwrite a newer pass's cursor.
+    nextTargetByRuntime.set(runtime, rotation)
   }
   try {
     await withWorkspaceCleanupTimeout(
@@ -137,6 +140,10 @@ export async function readWorkspaceCleanupGiteaReviews(args: {
             }
           } catch {
             // Unavailable reviews cannot clear a review hold or prove a merge.
+          } finally {
+            if (!readSignal.aborted) {
+              completed++
+            }
           }
         })
       },
@@ -147,6 +154,10 @@ export async function readWorkspaceCleanupGiteaReviews(args: {
   } catch (error) {
     if (error instanceof WorkspaceCleanupScanCancelledError) {
       throw error
+    }
+  } finally {
+    if (rotate && nextTargetByRuntime.get(runtime) === rotation) {
+      rotation.next = (start + Math.max(1, completed)) % uniqueTargets.length
     }
   }
   throwIfWorkspaceCleanupScanAborted(signal)

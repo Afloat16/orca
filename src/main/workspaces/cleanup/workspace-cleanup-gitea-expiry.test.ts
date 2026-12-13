@@ -113,3 +113,56 @@ it('keeps an unmerged checkout when its closed review expires in the lifecycle q
     await removal
   }
 })
+
+it('keeps a queued checkout when a secondary review is attached after eligibility was collected', async () => {
+  const clock = 2_000_000_000_000
+  vi.spyOn(Date, 'now').mockReturnValue(clock)
+  const s = createGiteaExpiryFixture(clock)
+  fixtures.push(s)
+  const decision = evaluateWorkspaceCleanup(s.workspace.input, s.workspace.policy, clock)
+  expect(decision).toEqual({ action: 'delete', reason: 'bot-workspace' })
+  if (decision.action === 'keep') {
+    throw new Error('expected the closed review to permit cleanup')
+  }
+  const key = workspaceLifecycleKey('local', s.worktree.id)
+  const release = Promise.withResolvers<void>()
+  const sleep = s.queue.submit(key, { kind: 'sleep', run: () => release.promise })
+  const queued = Promise.withResolvers<void>()
+  const unsubscribe = s.queue.revision.onChange(() => {
+    if (s.queue.hints()[key]?.kind === 'delete') {
+      queued.resolve()
+    }
+  })
+  const removal = deleteCheckedWorkspace({
+    runtime: s.runtime,
+    store: s.store,
+    workspace: s.workspace,
+    recheck: decision,
+    readAutomationIndex: () => buildBotAutomationIndex(s.store),
+    now: () => clock
+  })
+  try {
+    await queued.promise
+    s.store.setWorktreeMeta(s.target, {
+      linkedItems: [
+        { provider: 'gitea', type: 'pr', number: 99, url: s.url },
+        {
+          provider: 'gitea',
+          type: 'pr',
+          number: 100,
+          url: 'https://codeberg.org/cleanup/example/pulls/100'
+        }
+      ]
+    })
+    expect(s.store.getWorktreeMeta(s.worktree.id)?.linkedGiteaPR).toBe(99)
+    release.resolve()
+    await sleep
+    expect(await removal).toMatchObject({ outcome: 'kept', keptOnRecheck: true })
+    expect(existsSync(s.worktree.path)).toBe(true)
+    expect(expiryGit(s.repo.path, ['rev-parse', 'refs/heads/feature'])).toBe(s.head)
+  } finally {
+    unsubscribe()
+    release.resolve()
+    await removal
+  }
+})

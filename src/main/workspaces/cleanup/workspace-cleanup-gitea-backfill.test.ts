@@ -20,6 +20,7 @@ installRealWorkerThreadChildProcesses()
 const roots: string[] = []
 
 afterEach(async () => {
+  vi.useRealTimers()
   requestGitea.mockReset()
   await closeTestStores()
   roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true }))
@@ -43,6 +44,7 @@ function setup(numbers: number[]) {
   })
   const runtime = new OrcaRuntimeService(store)
   let unavailable = false
+  let readDelay: (() => Promise<void>) | undefined
   requestGitea.mockImplementation(async (baseUrl, path) => {
     if (unavailable || baseUrl !== 'https://codeberg.org/api/v1') {
       throw new Error('provider unavailable')
@@ -50,6 +52,7 @@ function setup(numbers: number[]) {
     const match = /^\/repos\/cleanup\/example\/pulls\/(\d+)$/.exec(path)
     if (match) {
       const number = Number(match[1])
+      await readDelay?.()
       return {
         number,
         title: 'Completed work',
@@ -65,7 +68,13 @@ function setup(numbers: number[]) {
     }
     throw new Error(`Unexpected provider resource: ${path}`)
   })
-  return { store, runtime, worktreeIds, failProvider: () => (unavailable = true) }
+  return {
+    store,
+    runtime,
+    worktreeIds,
+    failProvider: () => (unavailable = true),
+    delayReads: (delay: () => Promise<void>) => (readDelay = delay)
+  }
 }
 
 it('collects fresh evidence for every explicitly selected workspace beyond the scan batch', async () => {
@@ -86,4 +95,39 @@ it('shares one pass-owned review between linked workspaces without accepting sta
   ).toEqual(['merged', 'merged'])
   fixture.failProvider()
   expect((await readWorkspaceCleanupGiteaReviews(fixture)).size).toBe(0)
+})
+
+it('reaches the timed-out tail on the next selected rotating pass', async () => {
+  const fixture = setup(Array.from({ length: 18 }, (_, index) => 100 + index))
+  await readWorkspaceCleanupGiteaReviews({ ...fixture, rotate: false })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const pairs = Array.from({ length: 18 }, () => Promise.withResolvers<void>())
+  let started = 0
+  fixture.delayReads(async () => {
+    if (++started % 2 === 0) {
+      pairs[started / 2 - 1]!.resolve()
+    }
+    // ast-grep-ignore: test-no-real-time-wait -- vi.useFakeTimers drives provider completion in controlled time
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+  })
+  const runPass = async (pairOffset: number) => {
+    const pending = readWorkspaceCleanupGiteaReviews({ ...fixture, rotate: true })
+    for (let pair = pairOffset; pair < pairOffset + 8; pair++) {
+      await pairs[pair]!.promise
+      await vi.advanceTimersByTimeAsync(1200)
+    }
+    await pairs[pairOffset + 8]!.promise
+    await vi.advanceTimersByTimeAsync(400)
+    const reviews = await pending
+    await vi.advanceTimersByTimeAsync(800)
+    return reviews
+  }
+  const first = await runPass(0)
+  expect(first.has(worktreeIdentityKey(fixture.worktreeIds[16]!))).toBe(false)
+  expect(first.has(worktreeIdentityKey(fixture.worktreeIds[17]!))).toBe(false)
+  const second = await runPass(9)
+  expect(second.get(worktreeIdentityKey(fixture.worktreeIds[16]!))?.review.number).toBe(116)
+  expect(second.get(worktreeIdentityKey(fixture.worktreeIds[17]!))?.review.number).toBe(117)
+  expect(first.has(worktreeIdentityKey(fixture.worktreeIds[16]!))).toBe(false)
+  expect(first.has(worktreeIdentityKey(fixture.worktreeIds[17]!))).toBe(false)
 })

@@ -86,15 +86,6 @@ export async function buildWorkspaceCleanupCandidate(args: {
   if (!repoIsFolder && !worktree.isMainWorktree && hasOpenCachedGitHubPR(worktree, repo, prCache)) {
     blockers.push('open-pr')
   }
-  if (
-    !repoIsFolder &&
-    !worktree.isMainWorktree &&
-    isPositiveHostedReviewNumber(worktree.linkedGiteaPR) &&
-    (!giteaReview || giteaReview.state === 'open' || giteaReview.state === 'draft')
-  ) {
-    blockers.push('open-pr')
-  }
-
   const localContext = buildWorkspaceCleanupLocalContext(worktree)
   const shouldReadGit = shouldReadWorkspaceCleanupGitEvidence({
     repoIsFolder,
@@ -120,6 +111,18 @@ export async function buildWorkspaceCleanupCandidate(args: {
         args.localGitOptions,
         giteaReview
       )
+  if (
+    !repoIsFolder &&
+    !worktree.isMainWorktree &&
+    isPositiveHostedReviewNumber(worktree.linkedGiteaPR) &&
+    ((!giteaReview &&
+      !gitEvidence.merge?.headInDefaultBranch &&
+      !gitEvidence.merge?.headInCoordinatorBranch) ||
+      giteaReview?.state === 'open' ||
+      giteaReview?.state === 'draft')
+  ) {
+    blockers.push('open-pr')
+  }
   appendWorkspaceCleanupItems(blockers, gitEvidence.blockers)
   appendWorkspaceCleanupItems(reasons, getWorkspaceCleanupMergeReasons(gitEvidence.merge))
   appendWorkspaceCleanupItems(

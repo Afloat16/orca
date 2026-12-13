@@ -55,8 +55,7 @@ function git(cwd: string, args: string[]): string {
   ).trim()
 }
 
-async function setup(bot: boolean) {
-  const now = Date.now() + 2 * 60 * 60 * 1000
+async function setup(bot: boolean, now = Date.now() + 2 * 60 * 60 * 1000) {
   vi.spyOn(Date, 'now').mockReturnValue(now)
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'orca-gitea-cleanup-')))
   roots.push(root)
@@ -192,6 +191,7 @@ async function setup(bot: boolean) {
     repoPath,
     head,
     now,
+    rules,
     collect,
     remove,
     setPR: (next: Partial<RawGiteaPullRequest>) => {
@@ -335,4 +335,36 @@ it('defers cached merge evidence when the provider read disappears after the Git
   expect(evaluateWorkspaceCleanup(unavailable.input, unavailable.policy, s.now).action).toBe('keep')
   expect(existsSync(s.worktreePath)).toBe(true)
   expect(git(s.repoPath, ['rev-parse', 'refs/heads/feature'])).toBe(s.head)
+})
+
+it('keeps Git ancestry cleanup available for an ordinary workspace when its provider is unavailable', async () => {
+  const s = await setup(false, Date.now() + 3 * 24 * 60 * 60 * 1000)
+  git(s.repoPath, ['merge', '--no-edit', '-s', 'ours', 'feature'])
+  s.rules.unchanged.enabled = true
+  s.store.setWorktreeMeta(s.target, {
+    createdAt: s.now - 3 * 24 * 60 * 60 * 1000,
+    lastActivityAt: s.now - 2 * 24 * 60 * 60 * 1000
+  })
+  for (const draft of [false, true]) {
+    s.setPR({ state: 'open', merged: false, draft })
+    const held = await s.collect()
+    expect(held.input.git.merge?.headInDefaultBranch).toBe(true)
+    expect(evaluateWorkspaceCleanup(held.input, held.policy, s.now)).toMatchObject({
+      action: 'keep',
+      cause: 'open-pr'
+    })
+  }
+  s.setPR({ state: 'closed', merged: true, draft: false })
+  await s.collect()
+  s.failProvider()
+  const workspace = await s.collect()
+  expect(workspace.input.git.merge?.headInDefaultBranch).toBe(true)
+  expect(workspace.input.git.merge?.mergedReview).toBeUndefined()
+  expect(workspace.input.blockers).not.toContain('open-pr')
+  expect(evaluateWorkspaceCleanup(workspace.input, workspace.policy, s.now)).toEqual({
+    action: 'delete',
+    reason: 'unchanged'
+  })
+  expect(await s.remove(workspace)).toMatchObject({ outcome: 'removed' })
+  expect(existsSync(s.worktreePath)).toBe(false)
 })

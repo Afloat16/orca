@@ -35,6 +35,8 @@ import {
 } from './workspace-cleanup-host-evidence'
 import { readWorkspaceCleanupGiteaReview } from './workspace-cleanup-gitea-review'
 import { readLocalWorktreeMeta } from './workspace-cleanup-bot-ownership'
+import { getReadonlyWorkspaceAttachments } from '../../../shared/workspace-attachments/workspace-attachments'
+import { getWorkspaceAttachmentKey } from '../../../shared/workspace-attachments/workspace-attachment-normalization'
 
 export function describeRemovalError(error: unknown): string {
   return errorMessage(error).split(/\r?\n/)[0] || 'Removal failed.'
@@ -117,16 +119,25 @@ export async function deleteCheckedWorkspace(args: {
   const selector = `id:${worktreeId}`
   // Cleanup only collects checkouts owned by this execution host.
   const hostId = executionHostId ?? LOCAL_EXECUTION_HOST_ID
+  const reviewKeys = () =>
+    JSON.stringify(
+      getReadonlyWorkspaceAttachments(readLocalWorktreeMeta(store, worktreeId))
+        .filter((attachment) => attachment.type === 'pr' || attachment.type === 'mr')
+        .map(getWorkspaceAttachmentKey)
+        .sort()
+    )
+  const collectedReviewKeys = reviewKeys()
   const hadGiteaReview = workspace.giteaReviews?.has(worktreeIdentityKey(worktreeId)) === true
   const assertGiteaReview = (at = now()) => {
     if (
-      hadGiteaReview &&
-      !readWorkspaceCleanupGiteaReview(
-        { ...readLocalWorktreeMeta(store, worktreeId), id: worktreeId, hostId },
-        workspace.repo,
-        workspace.giteaReviews,
-        at
-      )
+      reviewKeys() !== collectedReviewKeys ||
+      (hadGiteaReview &&
+        !readWorkspaceCleanupGiteaReview(
+          { ...readLocalWorktreeMeta(store, worktreeId), id: worktreeId, hostId },
+          workspace.repo,
+          workspace.giteaReviews,
+          at
+        ))
     ) {
       throw new WorkspaceCleanupHold('bot-storage-unverified')
     }
