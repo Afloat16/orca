@@ -1,0 +1,169 @@
+name: Verify local RPC frame limits
+on:
+  push:
+    branches: [validate/local-rpc-frame-limits-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: 8509c4869213999ee7dee26d734ec55c069a3417
+      SOURCE_TREE: f9f77f3cf4d2c2d4704246cc53bdf0694edb3c36
+      BASE_SHA: 0da27a54256b9d836fed69161e54c884ae6b4098
+    steps:
+      - name: Checkout exact production source
+        uses: actions/checkout@v6
+        with:
+          ref: 8509c4869213999ee7dee26d734ec55c069a3417
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify immutable source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git diff --exit-code
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Run original required changed-code gate
+        if: runner.os == 'Linux'
+        run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/local-rpc-frame-changed-gate.log"
+      - name: Exercise the per-frame UTF-8 boundary
+        run: pnpm test src/main/runtime/rpc/transports/local-runtime-rpc-lines.test.ts --maxWorkers=2 | tee "$RUNNER_TEMP/local-rpc-frame-tests.log"
+      - name: Compare original and patched real socket transport
+        run: |
+          node <<'JS'
+          const { execFileSync } = require('node:child_process');
+          const { join, dirname, resolve } = require('node:path');
+          const esbuild = require('esbuild');
+          const file = 'src/main/runtime/rpc/transports/unix-socket-transport.ts';
+          const before = execFileSync('git',['show',process.env.BASE_SHA+':'+file],{encoding:'utf8'});
+          esbuild.buildSync({stdin:{contents:before,loader:'ts',resolveDir:resolve(dirname(file)),sourcefile:file},bundle:true,platform:'node',format:'cjs',outfile:join(process.env.RUNNER_TEMP,'rpc-frame-baseline.cjs')});
+          esbuild.buildSync({entryPoints:[file],bundle:true,platform:'node',format:'cjs',outfile:join(process.env.RUNNER_TEMP,'rpc-frame-patched.cjs')});
+          JS
+          cat > "$RUNNER_TEMP/rpc-frame-probe.cjs" <<'JS'
+          const assert = require('node:assert/strict');
+          const { UnixSocketTransport } = require(process.argv[2]);
+          const expectedVariant = process.argv[3];
+          const net = require('node:net');
+          const { mkdtempSync, rmSync } = require('node:fs');
+          const { tmpdir } = require('node:os');
+          const { join } = require('node:path');
+          const { once } = require('node:events');
+          
+          async function exchange(kind, first, following, expectedCount) {
+            const root = mkdtempSync(join(tmpdir(), 'orca-frame-'));
+            const endpoint = process.platform === 'win32'
+              ? `\\\\.\\pipe\\orca-frame-${process.pid}-${kind}`
+              : join(root, 'rpc.sock');
+            const transport = new UnixSocketTransport({ endpoint, kind: process.platform === 'win32' ? 'named-pipe' : 'unix' });
+            transport.onMessage((message, reply) => reply(JSON.stringify({ id: message ? JSON.parse(message).id : 'oversized' })));
+            let socket;
+            let deadline;
+            try {
+              await transport.start();
+              socket = net.connect(endpoint);
+              await once(socket, 'connect');
+              const replies = [];
+              const complete = new Promise((resolve, reject) => {
+                let pending = '';
+                deadline = setTimeout(() => reject(new Error('missing socket reply')), 10000);
+                socket.setEncoding('utf8');
+                socket.on('error', reject);
+                socket.on('data', chunk => {
+                  pending += chunk;
+                  let end;
+                  while ((end = pending.indexOf('\n')) !== -1) {
+                    replies.push(JSON.parse(pending.slice(0, end)).id);
+                    pending = pending.slice(end + 1);
+                  }
+                  if (replies.includes('oversized') || replies.length === expectedCount) resolve(replies);
+                });
+              });
+              const bytes = Buffer.from(first);
+              // A wire proof, outside the committed unit test: let the first large write reach the receiver.
+              await new Promise((resolve, reject) => socket.write(bytes.subarray(0, -31), error => error ? reject(error) : resolve()));
+              await new Promise(resolve => setTimeout(resolve, 50));
+              socket.write(Buffer.concat([bytes.subarray(-31), Buffer.from(following)]));
+              return await complete;
+            } finally {
+              clearTimeout(deadline);
+              socket?.destroy();
+              await transport.stop();
+              rmSync(root, { recursive: true, force: true });
+            }
+          }
+          
+          (async () => {
+            const prefix = '{"id":1,"pad":"';
+            const payloadBytes = 1048576 - 1 - prefix.length - 2;
+            const first = prefix + '界'.repeat(Math.floor(payloadBytes / 3)) + 'x'.repeat(payloadBytes % 3) + '"}';
+            const single = await exchange('single', first, '\n', 1);
+            const coalesced = await exchange('coalesced', first, '\n{"id":2}\n', 2);
+            const oversized = await exchange('oversized', first + ' ', '\n{"id":2}\n', 2);
+            const result = { platform: process.platform, variant: expectedVariant, firstFrameBytes: Buffer.byteLength(first + '\n'), single, coalesced, oversized };
+            console.log(JSON.stringify(result));
+            assert.equal(result.firstFrameBytes, 1048576);
+            assert.deepEqual(single, [1]);
+            assert.deepEqual(coalesced, expectedVariant === 'baseline' ? ['oversized'] : [1, 2]);
+            assert.deepEqual(oversized, ['oversized']);
+          })().catch(error => { console.error(error); process.exitCode = 1; });
+          JS
+          node "$RUNNER_TEMP/rpc-frame-probe.cjs" "$RUNNER_TEMP/rpc-frame-baseline.cjs" baseline | tee "$RUNNER_TEMP/rpc-frame-baseline.log"
+          node "$RUNNER_TEMP/rpc-frame-probe.cjs" "$RUNNER_TEMP/rpc-frame-patched.cjs" patched | tee "$RUNNER_TEMP/rpc-frame-patched.log"
+      - name: Execute the unmodified pre-commit hook
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name "Orca validation"
+          git config user.email "validation@example.invalid"
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: validate local RPC frame limits" | tee "$RUNNER_TEMP/local-rpc-frame-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Verify unchanged production source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: local-rpc-frame-${{ runner.os }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/local-rpc-frame-changed-gate.log
+            ${{ runner.temp }}/local-rpc-frame-tests.log
+            ${{ runner.temp }}/local-rpc-frame-pre-commit.log
+
+            ${{ runner.temp }}/rpc-frame-baseline.log
+            ${{ runner.temp }}/rpc-frame-patched.log
