@@ -19,21 +19,23 @@ jobs:
         os: [ubuntu-24.04, windows-2025]
     env:
       ORCA_BACKGROUND_LAUNCH: '1'
-      SOURCE_SHA: 2a49ba9f0ab919104aab17834e27e73dfd8f82e0
-      SOURCE_TREE: 7466c71b5783adfe7cdacd6cd6856940bc5fe6a8
+      SOURCE_SHA: b40b2f2794f5495ff43271d89193fe20338fccfd
+      SOURCE_PARENT: 2a49ba9f0ab919104aab17834e27e73dfd8f82e0
+      SOURCE_TREE: 98b07de632d67aeb0cf1ea1df432316e9b758dc1
       BASE_SHA: d2979b397d862592ada789fef17dcc5b0b1518fe
     steps:
       - name: Checkout exact production source
         uses: actions/checkout@v6
         with:
-          ref: 2a49ba9f0ab919104aab17834e27e73dfd8f82e0
-          fetch-depth: 2
+          ref: b40b2f2794f5495ff43271d89193fe20338fccfd
+          fetch-depth: 3
           persist-credentials: false
       - name: Verify immutable source
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
-          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          test "$(git rev-parse HEAD^)" = "$SOURCE_PARENT"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
           git diff --exit-code
       - name: Install frozen repository dependencies
         uses: ./.github/actions/install-node-dependencies
