@@ -1,0 +1,217 @@
+name: Verify bounded agent tool details and observed timings
+on:
+  push:
+    branches: [validate/agent-read-tool-details-54705-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: fe5d80a95078aca0b4aee7d1d3c5b86aedc5c1fa
+      SOURCE_TREE: f71ba8dcdfe898c1dd1d9ea72b5fb4a9fb31de99
+      BASE_SHA: 088a768705e963c83ff23fbd18704c238f75be2f
+    steps:
+      - name: Checkout exact production source
+        uses: actions/checkout@v6
+        with:
+          ref: fe5d80a95078aca0b4aee7d1d3c5b86aedc5c1fa
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify immutable source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git diff --exit-code
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Exercise real CLI compatibility over local IPC
+        run: |
+          cat > "$RUNNER_TEMP/tool-details-cli-proof.ts" <<'TS'
+          import assert from 'node:assert/strict'
+          import { execFile } from 'node:child_process'
+          import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
+          import { createServer } from 'node:net'
+          import { tmpdir } from 'node:os'
+          import { join, resolve } from 'node:path'
+
+          // Validation only: run the actual CLI against a separate, older-compatible local RPC peer.
+          const repo = resolve(process.argv[2] ?? process.cwd())
+          const profile = await mkdtemp(join(tmpdir(), 'orca-tool-read-'))
+          await chmod(profile, 0o700)
+          const endpoint = process.platform === 'win32'
+            ? `\\\\.\\pipe\\orca-tool-read-${process.pid}`
+            : join(profile, 'rpc.sock')
+          const session = '6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f'
+          const legacy = {
+            orcaSessionId: session,
+            kind: 'chat',
+            agent: 'claude',
+            source: 'chat',
+            entries: [{ kind: 'tool', name: 'mcp__audit__check', state: 'failed' }],
+            limited: false
+          }
+          const requests: { method: string; params: Record<string, unknown> }[] = []
+          let supportsOptIn = false
+          const server = createServer((socket) => {
+            let pending = ''
+            socket.setEncoding('utf8')
+            socket.on('data', (chunk) => {
+              pending += chunk
+              for (;;) {
+                const end = pending.indexOf('\n')
+                if (end < 0) return
+                const request = JSON.parse(pending.slice(0, end))
+                pending = pending.slice(end + 1)
+                assert.equal(request.authToken, 'synthetic-validation-token')
+                assert.equal(request.method, 'agent.read')
+                requests.push({ method: request.method, params: request.params })
+                socket.write(JSON.stringify({
+                  id: request.id,
+                  ok: true,
+                  result: {
+                    ...legacy,
+                    ...(supportsOptIn ? { included: {
+                      toolDetails: request.params.includeToolDetails === true,
+                      timings: request.params.timings === true
+                    } } : {})
+                  },
+                  _meta: { runtimeId: 'synthetic-old-host' }
+                }) + '\n')
+              }
+            })
+          })
+          const env = { ...process.env, ORCA_USER_DATA_PATH: profile, ORCA_BACKGROUND_LAUNCH: '1' }
+          for (const key of ['ORCA_ENVIRONMENT', 'ORCA_PAIRING_CODE', 'ORCA_REMOTE_PAIRING', 'ORCA_TERMINAL_HANDLE',
+            'ORCA_SESSION_TOOL_TOKEN']) delete env[key]
+          const run = (args: string[]) => new Promise<{ code: number; stdout: string; stderr: string }>((done) => {
+            execFile(process.execPath, [join(repo, 'src/cli/index.ts'), 'agent', 'read',
+              `orca_session_id:${session}`, ...args, '--environment', 'local'],
+              { cwd: repo, env, timeout: 30_000 }, (error, stdout, stderr) => {
+                done({ code: error ? (typeof error.code === 'number' ? error.code : -1) : 0,
+                  stdout: String(stdout), stderr: String(stderr) })
+              })
+          })
+          try {
+            await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(endpoint, resolve) })
+            await writeFile(join(profile, 'orca-runtime.json'), JSON.stringify({
+              runtimeId: 'synthetic-old-host', pid: process.pid, startedAt: Date.now(),
+              authToken: 'synthetic-validation-token',
+              transports: [{ kind: process.platform === 'win32' ? 'named-pipe' : 'unix', endpoint }]
+            }))
+            const ordinary = await run(['--json'])
+            assert.equal(ordinary.code, 0, JSON.stringify(ordinary))
+            assert.deepEqual(JSON.parse(ordinary.stdout).result, legacy)
+            assert.deepEqual(requests.at(-1)?.params, { id: `orca_session_id:${session}` })
+            const older = await run(['--include-tool-details', '--timings', '--json'])
+            assert.equal(older.code, 1, JSON.stringify(older))
+            assert.equal(JSON.parse(older.stdout).error.code, 'incompatible_runtime')
+            assert.deepEqual(requests.at(-1)?.params, {
+              id: `orca_session_id:${session}`, includeToolDetails: true, timings: true
+            })
+            const sent = requests.length
+            const human = await run(['--include-tool-details'])
+            assert.equal(human.code, 1, JSON.stringify(human))
+            assert.match(human.stderr + human.stdout, /require --json/)
+            assert.equal(requests.length, sent)
+            supportsOptIn = true
+            const capable = await run(['--include-tool-details', '--timings', '--json'])
+            assert.equal(capable.code, 0, JSON.stringify(capable))
+            assert.deepEqual(JSON.parse(capable.stdout).result.included, { toolDetails: true, timings: true })
+            console.log(JSON.stringify({
+              checks: ['ordinary JSON unchanged on older host', 'old host refuses opt-ins explicitly',
+                'JSON requirement refuses before sending', 'capable host acknowledges both opt-ins'],
+              defaultResult: JSON.parse(ordinary.stdout).result,
+              oldHostError: JSON.parse(older.stdout).error,
+              sentRequests: requests.length
+            }, null, 2))
+          } finally {
+            await new Promise<void>((resolve) => server.close(() => resolve()))
+            await rm(profile, { recursive: true, force: true })
+          }
+          TS
+          pnpm exec bun "$RUNNER_TEMP/tool-details-cli-proof.ts" "$GITHUB_WORKSPACE" | tee "$RUNNER_TEMP/tool-details-cli.log"
+      - name: Exercise adapter, journal, public reads and native provider controls
+        run: pnpm test src/main/runtime/agent-conversations/agent-read-tool-details.test.ts src/main/claude/structured/journal/claude-tool-timing-replay.test.ts src/main/claude/structured/journal/claude-structured-journal-translation.test.ts src/main/claude/transcripts/claude-transcript-usage-limit-catch-up.test.ts src/main/codex/structured/items/codex-dynamic-tool-transcript.test.ts src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-agent-read-live-text.test.ts --maxWorkers=2 | tee "$RUNNER_TEMP/tool-details-tests.log"
+      - name: Reproduce missing evidence on the unchanged base
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          paths=(src/cli/agents/agent-conversations.ts src/cli/specs/agent-conversations.ts src/main/claude/relay/claude-kept-turn.ts src/main/claude/structured/journal/claude-journal-translator-contract.ts src/main/claude/structured/journal/claude-message-journaling.ts src/main/claude/structured/journal/claude-structured-item-translation.ts src/main/claude/structured/journal/claude-structured-journal-translation.ts src/main/claude/structured/journal/claude-structured-session-journal-control.ts src/main/claude/structured/lifecycle/claude-structured-acquisition-message.ts src/main/claude/structured/lifecycle/claude-structured-session-acquisition.ts src/main/claude/structured/lifecycle/claude-structured-session-event.ts src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts src/main/runtime/agent-conversations/agent-conversation-read.ts src/shared/agent-conversations/agent-conversation-contracts.ts src/shared/agent-session/journal/agent-session-journal-tool-metadata-schema.ts src/shared/cli/cli-argument-boundary.ts src/shared/native-chat/tools/native-chat-tool-identity.ts src/shared/rpc-contract/agent-conversation-params.ts)
+          trap 'git restore --source="$SOURCE_SHA" -- "${paths[@]}"' EXIT
+          git restore --source="$BASE_SHA" -- "${paths[@]}"
+          set +e
+          node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts src/main/runtime/agent-conversations/agent-read-tool-details.test.ts src/main/claude/structured/journal/claude-tool-timing-replay.test.ts --maxWorkers=2 > "$RUNNER_TEMP/tool-details-before.log" 2>&1
+          regression_status=$?
+          set -e
+          cat "$RUNNER_TEMP/tool-details-before.log"
+          git restore --source="$SOURCE_SHA" -- "${paths[@]}"
+          trap - EXIT
+          test "$regression_status" -ne 0
+          python - <<'PY'
+          import os,re
+          from pathlib import Path
+          log=Path(os.environ['RUNNER_TEMP'],'tool-details-before.log').read_text()
+          log=re.sub(r'\x1b\[[0-9;]*m','',log)
+          assert 'Test Files  2 failed (2)' in log,log[-6000:]
+          assert 'Tests  3 failed (3)' in log,log[-6000:]
+          assert 'callId' in log and 'startedAt' in log,log[-6000:]
+          PY
+      - name: Run original required changed-code gate
+        if: runner.os == 'Linux'
+        run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=1 --timeout=25 | tee "$RUNNER_TEMP/tool-details-changed-gate.log"
+      - name: Execute the unmodified pre-commit hook
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name "Orca validation"
+          git config user.email "validation@example.invalid"
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: validate bounded tool details and observed timings" | tee "$RUNNER_TEMP/tool-details-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Verify unchanged production source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: agent-tool-details-${{ runner.os }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/tool-details-cli.log
+            ${{ runner.temp }}/tool-details-tests.log
+            ${{ runner.temp }}/tool-details-before.log
+            ${{ runner.temp }}/tool-details-changed-gate.log
+            ${{ runner.temp }}/tool-details-pre-commit.log
