@@ -53,6 +53,7 @@ export function createTables(this: OrchestrationDb): void {
     )
   }
   for (const [table, column] of [
+    ['runs', 'archived_at'],
     ['remote_placements', 'creator_orca_session_id'],
     ['remote_placements', 'creator_pane_key'],
     ['remote_dispatches', 'creator_orca_session_id'],

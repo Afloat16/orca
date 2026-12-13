@@ -4,6 +4,7 @@ import { STARTING_WORKER_TERMINAL_INDEX_SQL } from '../worker-dispatch/worker-te
 import { WORKER_DISPATCH_WORKTREE_INDEX_SQL } from '../worker-dispatch/worker-created-worktrees'
 import { UNRELEASED_MINTED_WORKER_TERMINAL_SQL } from '../worker-terminal/worker-terminal-still-owned-listing'
 import { RETIRE_ALLOW_REASON_MAIL_TRIGGER_SQL } from '../messages/approval-reason-mail'
+import { installRunArchiveTriggers } from '../runs/run-archive-activity'
 
 /** Ensures late-added text columns exist on tables whose migrations ran earlier. */
 export function ensurePostMigrationColumns(db: Database.Database): void {
@@ -41,6 +42,7 @@ export function ensurePostMigrationColumns(db: Database.Database): void {
 
 /** Installs runtime indexes and mail triggers that must exist regardless of how the DB file was created. */
 export function ensureRuntimeIndexesAndTriggers(db: Database.Database): void {
+  installRunArchiveTriggers(db)
   db.exec(`
     DROP INDEX IF EXISTS idx_dispatch_creator_account_work; DROP INDEX IF EXISTS idx_worker_terminal_resources_unreleased_minted;
     CREATE INDEX IF NOT EXISTS idx_dispatch_contexts_run ON dispatch_contexts(run_id);
@@ -73,6 +75,7 @@ export function ensureRuntimeIndexesAndTriggers(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_dispatch_active_task ON dispatch_contexts(task_id) WHERE status IN ('pending', 'dispatched');
     CREATE INDEX IF NOT EXISTS idx_runs_current_coordinator_handle ON runs(coordinator_handle);
     CREATE INDEX IF NOT EXISTS idx_runs_created ON runs(created_at, id);
+    CREATE INDEX IF NOT EXISTS idx_runs_visible_created ON runs(created_at, id) WHERE archived_at IS NULL;
     -- Named by INDEXED BY in the auto-release deadline read, so it must exist however the file was made.
     CREATE INDEX IF NOT EXISTS idx_worker_terminal_resources_auto_release
       ON worker_terminal_resources(auto_release_at) WHERE auto_release_at IS NOT NULL;

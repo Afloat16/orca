@@ -46,6 +46,7 @@ export const RETIRED_DELIVERY_BLOCKER_SQL = `(${recent('v.created_at')} OR ${rec
 // Cheap Run-level and small-table checks; large child tables are paged in settled-run-retirement.
 export const RETIRED_RUN_SHELL_SQL = `
   r.legacy = 0 AND r.home_database = 'this_database'
+  AND r.archived_at IS NULL
   AND ${expired('r.created_at')} AND ${expired('r.updated_at')}
   AND NOT EXISTS (SELECT 1 FROM peer_runs WHERE peer_runs.run_id = r.id)
   AND NOT EXISTS (SELECT 1 FROM legacy_adoptions WHERE legacy_adoptions.adopted_run_id = r.id)
@@ -205,7 +206,7 @@ export function listRetiredRunCandidates(
 ): { candidates: string[]; next: string | null } {
   const rows = db
     .prepare(
-      `SELECT r.id, (r.legacy = 0 AND r.home_database = 'this_database'
+      `SELECT r.id, (r.legacy = 0 AND r.home_database = 'this_database' AND r.archived_at IS NULL
          AND ${expired('r.created_at')} AND ${expired('r.updated_at')}) AS candidate
        FROM runs r WHERE r.id > ?2 ORDER BY r.id LIMIT ?3`
     )

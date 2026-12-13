@@ -30,6 +30,7 @@ export function exposeMessageListTimestamps(messages: MessageRow[]): MessageRow[
 export function exposeRunTimestamps(run: RunRow): RunRow {
   return {
     ...run,
+    ...(run.archived_at === undefined ? {} : { archived_at: exposeUtcTimestamp(run.archived_at) }),
     created_at: exposeUtcTimestamp(run.created_at) ?? run.created_at,
     updated_at: exposeUtcTimestamp(run.updated_at) ?? run.updated_at
   }

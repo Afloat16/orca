@@ -246,7 +246,10 @@ function importWorkerState(
     dispatchId: dispatch.id,
     agent: dispatch.agent,
     worktreeId: dispatch.worktreeId,
-    earlierDispatchId: dispatch.followUpOf ?? dispatch.creatorDispatchId
+    earlierDispatchId: dispatch.followUpOf ?? dispatch.creatorDispatchId,
+    initialState: state.removed
+      ? { status: 'failed', worker_state: 'abandoned' }
+      : { status: dispatch.status, worker_state: dispatch.workerState }
   })
   const record = recordRemoteDispatchState(
     db,

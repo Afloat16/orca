@@ -17,7 +17,6 @@ import { claimTaskForStart } from '../tasks/task-start-claim'
 import {
   ABANDONED_HERE,
   getRemoteDispatch,
-  isRemoteDispatchActive,
   isRemoteDispatchTerminal,
   markRemoteAskerProven,
   type RemoteDispatchRow
@@ -262,8 +261,9 @@ export function adoptRemoteAttempt(
     .prepare(`UPDATE remote_placements SET state = 'accepted', dispatch_id = ? WHERE task_id = ?`)
     .run(record.dispatch_id, attempt.taskId)
   const task = db.getTask(attempt.taskId)
-  // A retry the server started reopens the Task here, as a local retry's claim does.
-  if (task && task.status !== 'dispatched' && isRemoteDispatchActive(record)) {
+  // A retry the server started reopens the Task here, as a local retry's claim does. Even when the
+  // first queue snapshot is already terminal, its Task half must accept this new attempt's result.
+  if (task && task.status !== 'dispatched') {
     transitionLifecycleWithDb(db.db, {
       entity: 'task',
       id: task.id,

@@ -105,12 +105,16 @@ export function getRunMailboxOwnerIdsForHandle(
 
 export function listRuns(
   this: OrchestrationDb,
-  params: { limit?: number; cursor?: string } = {}
+  params: { limit?: number; cursor?: string; includeArchived?: boolean } = {}
 ): RunListPage {
+  const includeArchived = params.includeArchived === true
+  const visible = includeArchived ? '1' : 'archived_at IS NULL'
   if (params.limit === undefined && params.cursor === undefined) {
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: RUN_COLUMN_LIST names every column of RunRow, enabling statement caching.
     const rows = this.db
-      .prepare(`SELECT ${RUN_COLUMN_LIST} FROM runs ORDER BY created_at DESC, id DESC`)
+      .prepare(
+        `SELECT ${RUN_COLUMN_LIST} FROM runs WHERE ${visible} ORDER BY created_at DESC, id DESC`
+      )
       .all() as RunRow[]
     return { runs: rows.map(exposeRunTimestamps), nextCursor: null }
   }
@@ -118,7 +122,7 @@ export function listRuns(
     Math.max(1, params.limit ?? ORCHESTRATION_RUN_PAGE_LIMIT),
     ORCHESTRATION_RUN_PAGE_LIMIT
   )
-  const cursor = params.cursor ? decodeRunListCursor(params.cursor) : undefined
+  const cursor = params.cursor ? decodeRunListCursor(params.cursor, includeArchived) : undefined
   // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: RUN_COLUMN_LIST names every column of RunRow, enabling statement caching.
   const rows = (
     cursor
@@ -126,20 +130,22 @@ export function listRuns(
           .prepare(
             // A row value seeks the (created_at, id) index; the OR form scans every Run.
             `SELECT ${RUN_COLUMN_LIST} FROM runs
-           WHERE (created_at, id) < (?, ?)
+           WHERE ${visible} AND (created_at, id) < (?, ?)
            ORDER BY created_at DESC, id DESC
            LIMIT ?`
           )
           .all(cursor.createdAt, cursor.id, limit + 1)
       : this.db
-          .prepare(`SELECT ${RUN_COLUMN_LIST} FROM runs ORDER BY created_at DESC, id DESC LIMIT ?`)
+          .prepare(
+            `SELECT ${RUN_COLUMN_LIST} FROM runs WHERE ${visible} ORDER BY created_at DESC, id DESC LIMIT ?`
+          )
           .all(limit + 1)
   ) as RunRow[]
   const hasMore = rows.length > limit
   const pageRows = hasMore ? rows.slice(0, limit) : rows
   return {
     runs: pageRows.map(exposeRunTimestamps),
-    nextCursor: hasMore ? encodeRunListCursor(pageRows.at(-1) as RunRow) : null
+    nextCursor: hasMore ? encodeRunListCursor(pageRows.at(-1) as RunRow, includeArchived) : null
   }
 }
 

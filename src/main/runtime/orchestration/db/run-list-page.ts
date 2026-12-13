@@ -15,4 +15,5 @@ export type TaskRuntimeLineageRow = TaskRow & {
 export type RunListCursor = {
   createdAt: string
   id: string
+  includeArchived?: boolean
 }

@@ -28,6 +28,8 @@ const COORDINATOR_PREFLIGHT_METHODS = new Set([
   'orchestration.gateCreate',
   'orchestration.gateResolve',
   'orchestration.runUse',
+  'orchestration.runArchive',
+  'orchestration.runRestore',
   'orchestration.requestShow',
   'orchestration.send',
   'orchestration.check',

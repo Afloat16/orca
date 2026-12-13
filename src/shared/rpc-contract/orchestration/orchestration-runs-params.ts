@@ -22,10 +22,18 @@ export const RunCurrentParams = lazyZodSchema(() =>
   z.object({ from: requiredString('Missing coordinator terminal') })
 )
 
+export const RunArchiveParams = lazyZodSchema(() =>
+  z.object({
+    run: requiredString('Missing --id'),
+    from: requiredString('Missing coordinator terminal')
+  })
+)
+
 export const RunListParams = lazyZodSchema(() =>
   z.object({
     limit: z.number().int().min(1).max(ORCHESTRATION_RUN_PAGE_LIMIT).optional(),
-    cursor: z.string().min(1).optional()
+    cursor: z.string().min(1).optional(),
+    includeArchived: z.boolean().optional()
   })
 )
 

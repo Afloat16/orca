@@ -33,6 +33,31 @@ export const ORCHESTRATION_COMMAND_SPECS: CommandSpec[] = [
     ]
   },
   {
+    path: ['orchestration', 'run-archive'],
+    summary: 'Hide an inactive Run and retain its history',
+    usage:
+      'orca orchestration run-archive --id <run_id> [--from <handle>] [--retry-request <id>] [--json]',
+    allowedFlags: [...GLOBAL_FLAGS, 'id', 'from', 'retry-request'],
+    identityFlagRoles: { from: 'caller' },
+    notes: [
+      'Only the current coordinator can archive a Run. To resume it first, use run-use under the existing coordinator-binding rules. Active or uncertain worker starts/stops and unresolved questions or gates refuse the operation without effects. Unstarted Task plans are allowed.',
+      'Archiving is idempotent, preserves the coordinator binding and all records, and suspends automatic settled-Run retirement. It does not cancel work or consume mail. New active work, questions or gates automatically make the Run visible again.',
+      'Use run-list --include-archived or run-show --id to inspect it; run-restore makes it visible explicitly. Older hosts refuse this new command.'
+    ]
+  },
+  {
+    path: ['orchestration', 'run-restore'],
+    summary: 'Restore an archived Run to the default list',
+    usage:
+      'orca orchestration run-restore --id <run_id> [--from <handle>] [--retry-request <id>] [--json]',
+    allowedFlags: [...GLOBAL_FLAGS, 'id', 'from', 'retry-request'],
+    identityFlagRoles: { from: 'caller' },
+    notes: [
+      'Only the current coordinator can restore a Run. To resume it first, use run-use under the existing coordinator-binding rules. Restoring is idempotent and leaves all work and mail unchanged.',
+      'A restored Run follows the existing settled-Run retention policy again, with its updated time reset when restored.'
+    ]
+  },
+  {
     path: ['orchestration', 'run-current'],
     summary: 'Show the Run bound to this coordinator',
     usage: 'orca orchestration run-current [--from <handle>] [--json]',
@@ -42,8 +67,13 @@ export const ORCHESTRATION_COMMAND_SPECS: CommandSpec[] = [
   {
     path: ['orchestration', 'run-list'],
     summary: 'List lightweight orchestration Runs',
-    usage: 'orca orchestration run-list [--limit <n>] [--cursor <cursor>] [--json]',
-    allowedFlags: [...GLOBAL_FLAGS, 'limit', 'cursor']
+    usage:
+      'orca orchestration run-list [--include-archived] [--limit <n>] [--cursor <cursor>] [--json]',
+    allowedFlags: [...GLOBAL_FLAGS, 'limit', 'cursor', 'include-archived'],
+    notes: [
+      'Archived Runs are hidden by default. --include-archived returns both visible and archived Runs and requires a host that supports Run archives.',
+      'Keep the same --include-archived choice on every cursor page. Paging is a live read; archiving or restoring Runs between pages can change which rows appear.'
+    ]
   },
   {
     path: ['orchestration', 'run-show'],

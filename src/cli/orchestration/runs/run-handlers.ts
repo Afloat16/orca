@@ -10,6 +10,7 @@ import { callOrchestrationMutation } from '../recovery/mutation-request'
 import { formatRemovedWorkListing, formatRunRemovedWorkLine } from './removed-work-format'
 import { resolveCoordinatorTerminalHandle } from '../identity/terminal-identity'
 import { withReceiptNext } from '../receipt-next-text'
+import { RuntimeClientError } from '../../runtime/connection/types'
 import {
   findRunOlderRuntimeWillUnbind,
   olderRuntimeUnboundRunNext
@@ -17,7 +18,11 @@ import {
 
 const RUN_LIST_DEFAULT_LIMIT = 10
 
+type RunView = { id: string; objective: string; legacy?: number; archived_at?: string | null }
+
 export const ORCHESTRATION_RUN_HANDLERS: Record<string, CommandHandler> = {
+  'orchestration run-archive': archiveHandler(true),
+  'orchestration run-restore': archiveHandler(false),
   'orchestration run-create': async ({ flags, client, cwd, json }) => {
     const from = await resolveCoordinatorTerminalHandle(flags, cwd, client)
     const unboundRunId = await findRunOlderRuntimeWillUnbind(client, from).catch(() => null)
@@ -79,15 +84,28 @@ export const ORCHESTRATION_RUN_HANDLERS: Record<string, CommandHandler> = {
 
   'orchestration run-list': async ({ flags, client, json }) => {
     const result = await client.call<{
-      runs: { id: string; objective: string; legacy: number }[]
+      runs: RunView[]
       nextCursor: string | null
+      archiveVisibility?: { version: number; includeArchived: boolean }
     }>('orchestration.runList', {
       // A 100-Run first page costs an agent thousands of tokens; --full keeps today's page.
       limit:
         getOptionalPositiveIntegerValueFlag(flags, 'limit') ??
         (flags.has('full') ? ORCHESTRATION_RUN_PAGE_LIMIT : RUN_LIST_DEFAULT_LIMIT),
-      cursor: getPresentStringFlag(flags, 'cursor')
+      cursor: getPresentStringFlag(flags, 'cursor'),
+      ...(flags.has('include-archived') ? { includeArchived: true } : {})
     })
+    // An older host strips unknown params: never present its default page as an all-Run page.
+    if (
+      flags.has('include-archived') &&
+      (result.result.archiveVisibility?.version !== 1 ||
+        !result.result.archiveVisibility.includeArchived)
+    ) {
+      throw new RuntimeClientError(
+        'incompatible_runtime',
+        'This runtime does not confirm --include-archived support. Update the runtime before listing archived Runs.'
+      )
+    }
     if (!flags.has('full')) {
       printOrchestrationResult(result, json, {
         fields: (r) => ({
@@ -105,12 +123,10 @@ export const ORCHESTRATION_RUN_HANDLERS: Record<string, CommandHandler> = {
       const rows =
         r.runs.length === 0
           ? 'No Runs found.'
-          : r.runs
-              .map(
-                (run) => `${run.id}${run.legacy ? ' [legacy, inspect only]' : ''} ${run.objective}`
-              )
-              .join('\n')
-      return r.nextCursor ? `${rows}\nMore Runs: --cursor ${r.nextCursor}` : rows
+          : r.runs.map((run) => `${run.id}${runLabels(run)} ${run.objective}`).join('\n')
+      return r.nextCursor
+        ? `${rows}\nMore Runs: ${flags.has('include-archived') ? '--include-archived ' : ''}--cursor ${r.nextCursor}`
+        : rows
     })
   },
 
@@ -124,6 +140,7 @@ export const ORCHESTRATION_RUN_HANDLERS: Record<string, CommandHandler> = {
         consumer_generation: number
         legacy: number
         created_at: string
+        archived_at?: string | null
       }
       removedWork?: RunRemovedWork
     }>('orchestration.runShow', {
@@ -137,20 +154,61 @@ export const ORCHESTRATION_RUN_HANDLERS: Record<string, CommandHandler> = {
         text: (_, r) =>
           removed
             ? formatRemovedWorkListing(r.run.id, r.removedWork, cursor)
-            : `${r.run.id}${r.run.legacy ? ' [legacy, inspect only]' : ''} ${r.run.objective}${formatRunRemovedWorkLine(r.run.id, r.removedWork)}`
+            : `${r.run.id}${runLabels(r.run)} ${r.run.objective}${formatRunRemovedWorkLine(r.run.id, r.removedWork)}`
       })
       return
     }
     printResult(result, json, (r) =>
       removed
         ? formatRemovedWorkListing(r.run.id, r.removedWork, cursor)
-        : `${r.run.id}${r.run.legacy ? ' [legacy, inspect only]' : ''} ${r.run.objective}\n` +
+        : `${r.run.id}${runLabels(r.run)} ${r.run.objective}\n` +
           `consumer generation ${r.run.consumer_generation}; created ${r.run.created_at}` +
           `${formatRunRemovedWorkLine(r.run.id, r.removedWork)}`
     )
   }
 }
 
-function runFields(run: { id: string; objective: string; legacy?: number }) {
-  return { runId: run.id, objective: run.objective, legacy: run.legacy ? true : undefined }
+function runFields(run: RunView) {
+  return {
+    runId: run.id,
+    objective: run.objective,
+    legacy: run.legacy ? true : undefined,
+    archived: run.archived_at ? true : undefined,
+    archivedAt: run.archived_at ?? undefined
+  }
+}
+
+function runLabels(run: RunView): string {
+  return `${run.legacy ? ' [legacy, inspect only]' : ''}${run.archived_at ? ' [archived]' : ''}`
+}
+
+function archiveHandler(archived: boolean): CommandHandler {
+  return async ({ flags, client, cwd, json }) => {
+    const from = await resolveCoordinatorTerminalHandle(flags, cwd, client)
+    const result = await callOrchestrationMutation<{ run: RunView; changed: boolean }>(
+      client,
+      flags,
+      archived ? 'orchestration.runArchive' : 'orchestration.runRestore',
+      {
+        run: getRequiredStringFlag(flags, 'id'),
+        from
+      }
+    )
+    if (!flags.has('full')) {
+      printOrchestrationResult(result, json, {
+        fields: (r) => ({
+          ...runFields(r.run),
+          archived: Boolean(r.run.archived_at),
+          changed: r.changed
+        })
+      })
+      return
+    }
+    printResult(
+      result,
+      json,
+      (r) =>
+        `Run ${r.run.id} ${archived ? 'archived' : 'visible'}${r.changed ? '' : ' (unchanged)'}: ${r.run.objective}`
+    )
+  }
 }

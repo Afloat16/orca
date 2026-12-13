@@ -56,6 +56,8 @@ export type RunRow = {
   coordinator_orca_session_id_generation: number | null
   consumer_generation: number
   legacy: number
+  /** Absent on receipts from older hosts; null while visible in the default Run list. */
+  archived_at?: string | null
   created_at: string
   updated_at: string
 }

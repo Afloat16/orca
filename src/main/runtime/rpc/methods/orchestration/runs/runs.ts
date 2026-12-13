@@ -2,6 +2,8 @@ import { defineOrchestrationMethod } from '../access/orchestration-method-access
 import { OrchestrationError } from '../../../../orchestration/orchestration-error'
 import { readRunRemovedWork } from '../../../../orchestration/db/reset/removed-orchestration-work-read'
 import { boundRunWorkerNext } from '../../../../orchestration/db/runs/worker-run-binding'
+import { setRunArchived } from '../../../../orchestration/db/runs/run-archive'
+import { coordinatedRunAccess } from '../access/run-access-rules'
 import { assertCallerHandleMatchesEvidence, resolveOrchestrationCaller } from './run-scope'
 import { exposeRun } from './run-receipt'
 import type { OrcaRuntimeService } from '../../../../orca-runtime'
@@ -10,6 +12,7 @@ import type { RunRow } from '../../../../orchestration/db/orchestration-records'
 import { currentDispatchAssigneeRun } from '../messaging/recipient-routing'
 import {
   RunCreateParams,
+  RunArchiveParams,
   RunCurrentParams,
   RunListParams,
   RunShowParams,
@@ -48,6 +51,48 @@ export function createBoundRun(
 }
 
 export const ORCHESTRATION_RUN_METHODS = [
+  defineOrchestrationMethod({
+    name: 'orchestration.runArchive',
+    access: {
+      kind: 'localOnly',
+      caller: 'from',
+      targets: { run: 'run' },
+      rule: coordinatedRunAccess
+    },
+    permission: 'workspace',
+    share: 'not-shared',
+    params: RunArchiveParams,
+    handler: (_, { runtime }, { run }) => {
+      const result = setRunArchived(
+        runtime.getOrchestrationDb(),
+        run.id,
+        run.consumer_generation,
+        true
+      )
+      return { ...result, run: exposeRun(result.run) }
+    }
+  }),
+  defineOrchestrationMethod({
+    name: 'orchestration.runRestore',
+    access: {
+      kind: 'localOnly',
+      caller: 'from',
+      targets: { run: 'run' },
+      rule: coordinatedRunAccess
+    },
+    permission: 'workspace',
+    share: 'not-shared',
+    params: RunArchiveParams,
+    handler: (_, { runtime }, { run }) => {
+      const result = setRunArchived(
+        runtime.getOrchestrationDb(),
+        run.id,
+        run.consumer_generation,
+        false
+      )
+      return { ...result, run: exposeRun(result.run) }
+    }
+  }),
   defineOrchestrationMethod({
     name: 'orchestration.runCreate',
     access: { kind: 'localOnly', caller: 'from', targets: {} },
@@ -162,7 +207,11 @@ export const ORCHESTRATION_RUN_METHODS = [
     params: RunListParams,
     handler: (params, { runtime }) => {
       const listed = runtime.getOrchestrationDb().listRuns(params)
-      return { ...listed, runs: listed.runs.map(exposeRun) }
+      return {
+        ...listed,
+        runs: listed.runs.map(exposeRun),
+        archiveVisibility: { version: 1, includeArchived: params.includeArchived === true }
+      }
     }
   }),
   defineOrchestrationMethod({

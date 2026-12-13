@@ -16,10 +16,12 @@ export type RemoteDispatchIdentity = {
   agent?: string | null
   worktreeId?: string | null
   earlierDispatchId?: string | null
+  /** The queue already supplied state: do not publish a provisional pending row for terminal history. */
+  initialState?: Pick<RemoteDispatchRow, 'status' | 'worker_state'>
 }
 
 /** Identity only: which server runs the Dispatch, for which Task, in which workspace, and who started
- *  it. State comes from the server's queue. Every path that learns of a server's Dispatch records it
+ *  it. State comes from the server's queue, including the initial insert when already known. Every path that learns of a server's Dispatch records it
  *  here, so its creator is stamped in this one place: its placement's (whoever started the Task
  *  there), else the earlier Dispatch's it continues or was started by. The first creator stands; a
  *  later answer only fills what is missing, so the queue and a start's answer agree in any order. */
@@ -47,10 +49,11 @@ export function ensureRemoteDispatchRecord(
        )
        INSERT INTO remote_dispatches (
          dispatch_id, conversation_id, run_id, environment_id, task_id, agent,
-         creator_orca_session_id, creator_pane_key, creator_handle, creator_turn_source, worktree_id
+         creator_orca_session_id, creator_pane_key, creator_handle, creator_turn_source, worktree_id,
+         status, worker_state
        )
        SELECT ?1, ?2, ?3, ?4, ?5, ?6, (SELECT session FROM chosen), (SELECT pane FROM chosen),
-         (SELECT handle FROM asker), (SELECT turn FROM asker), ?7
+         (SELECT handle FROM asker), (SELECT turn FROM asker), ?7, ?9, ?10
        WHERE true
        ON CONFLICT(dispatch_id) DO UPDATE SET
          agent = COALESCE(remote_dispatches.agent, excluded.agent),
@@ -76,7 +79,9 @@ export function ensureRemoteDispatchRecord(
       identity.taskId,
       identity.agent ?? null,
       identity.worktreeId ?? null,
-      identity.earlierDispatchId ?? null
+      identity.earlierDispatchId ?? null,
+      identity.initialState?.status ?? 'pending',
+      identity.initialState?.worker_state ?? null
     )
   return writtenRow(getRemoteDispatch(db, identity.dispatchId), `Dispatch ${identity.dispatchId}`)
 }
