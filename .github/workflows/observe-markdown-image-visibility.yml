@@ -1,0 +1,59 @@
+name: Observe markdown image visibility geometry
+on:
+  push:
+    branches: ['validate/markdown-image-baseline-67156-20261213']
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_FIXTURES_BROWSER: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      - name: Retain seeded diagnostics outside the production checkout
+        run: |
+          cp .github/validation/markdown-image-visibility.mjs "$RUNNER_TEMP/markdown-image-visibility.mjs"
+          cp .github/validation/MarkdownImageVisibility.fixture.tsx "$RUNNER_TEMP/MarkdownImageVisibility.fixture.tsx"
+      - name: Use unchanged upstream source and register the real component fixture
+        run: |
+          git checkout --detach 088a768705e963c83ff23fbd18704c238f75be2f
+          cp "$RUNNER_TEMP/MarkdownImageVisibility.fixture.tsx" src/renderer/src/components/native-chat/media/images/NativeChatMarkdownImageVisibility.fixture.tsx
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v5
+      - name: Install frozen repository dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Start the real component fixture explorer
+        shell: bash
+        run: |
+          pnpm exec vite --config config/vite.fixtures.config.ts --host 127.0.0.1 --port 5197 --strictPort > "$RUNNER_TEMP/markdown-image-vite.log" 2>&1 &
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:5197/fixtures.html > /dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/markdown-image-vite.log"
+          exit 1
+      - name: Measure real image, transcript, and IntersectionObserver behavior
+        run: node "$RUNNER_TEMP/markdown-image-visibility.mjs" baseline
+      - name: Verify production source is unchanged
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = 088a768705e963c83ff23fbd18704c238f75be2f
+          git diff --exit-code
+      - name: Preserve observed evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: markdown-image-baseline
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/orca67156-*.png
+            ${{ runner.temp }}/orca67156-*.json
+            ${{ runner.temp }}/orca67156-*.webm
+            ${{ runner.temp }}/markdown-image-vite.log
