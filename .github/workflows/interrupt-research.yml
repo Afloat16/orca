@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          fetch-depth: 4
+          fetch-depth: 5
       - name: Verify production source remains unchanged
         shell: python
         run: |
@@ -38,6 +38,20 @@ jobs:
       - name: Install isolated control implementation
         shell: pwsh
         run: npm install --prefix "$env:RUNNER_TEMP/orca-pty-probe" --no-save node-pty@1.1.0
+      - name: Probe unchanged Rust host with the same bundled ConPTY
+        shell: python
+        run: |
+          import os, pathlib, subprocess
+          package = pathlib.Path(os.environ['RUNNER_TEMP']) / 'orca-pty-probe/node_modules/node-pty'
+          candidates = [p for p in package.rglob('conpty.dll') if p.with_name('OpenConsole.exe').is_file() and 'arm64' not in str(p).lower() and 'ia32' not in str(p).lower()]
+          assert candidates, 'node-pty bundled ConPTY missing'
+          dll = candidates[0].resolve()
+          os.environ['ORCA_CONPTY_DLL_PATH'] = str(dll)
+          print('Using bundled ConPTY', dll)
+          with open('probe-rust-bundled.jsonl', 'w', encoding='utf8') as output:
+              result = subprocess.run(['python', 'config/scripts/probes/windows-startup-interrupt.py', 'native/orca-terminal-host/target/debug/orca-terminal-host.exe', 'rust-bundled'], stdout=output, text=True, timeout=90)
+          print(open('probe-rust-bundled.jsonl', encoding='utf8').read())
+          result.check_returncode()
       - name: Probe detached node-pty control
         shell: python
         run: |
