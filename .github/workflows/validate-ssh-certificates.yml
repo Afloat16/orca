@@ -27,7 +27,7 @@ jobs:
       - name: Checkout validation fixtures
         uses: actions/checkout@v6
         with:
-          fetch-depth: 4
+          fetch-depth: 16
           persist-credentials: false
       - name: Preserve isolated probes and select exact production source
         run: |
