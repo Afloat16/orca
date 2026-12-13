@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -37,13 +38,13 @@ function alive(pid: number) {
     return false
   }
 }
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers()
   if (existsSync(join(root, 'ready'))) {
     const pid = Number(readFileSync(join(root, 'ready'), 'utf8'))
     if (alive(pid)) process.kill(pid, 'SIGKILL')
   }
-  if (root) rmSync(root, { recursive: true, force: true })
+  if (root) await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
 async function exercise(agent: AgentCliUpdateAgent, minutes: number, release: boolean, npm = false) {
