@@ -55,6 +55,11 @@ try {
     const scroll = document.querySelector('[data-native-chat-scroll]')
     scroll.scrollTop += button.getBoundingClientRect().bottom - scroll.getBoundingClientRect().top + 160
   }, selector)
+  if (prefix === 'patched') {
+    // The first loaded -> unloaded transition is the intended visibility lifecycle.
+    // Measure stability only after that real observer transition has completed.
+    await page.waitForFunction(selector => !document.querySelector(selector + ' img'), selector)
+  }
   const samples = await sample()
   await page.screenshot({ path: `${root}/orca67156-${label}-boundary.png` })
   const result = { prefix, theme, loaded, observed: summarize(samples), samples, errors }
@@ -94,3 +99,4 @@ try {
   if (video) await video.saveAs(`${root}/orca67156-${label}-scroll.webm`)
   await browser.close()
 }
+
