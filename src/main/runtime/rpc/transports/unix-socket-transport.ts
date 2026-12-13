@@ -5,7 +5,7 @@ import { Buffer } from 'node:buffer'
 import { chmodSync, existsSync, rmSync } from 'node:fs'
 import type { RpcMessageContext, RpcTransport } from '../transport'
 import type { RpcBinarySender } from './rpc-binary-sender'
-import { MAX_LOCAL_RUNTIME_RPC_MESSAGE_BYTES } from '../../../../shared/remote-runtime/rpc/local-runtime-rpc-limits'
+import { localRuntimeRpcLines } from './local-runtime-rpc-lines'
 
 const RUNTIME_RPC_SOCKET_IDLE_TIMEOUT_MS = 30_000
 // Drop non-critical streaming binary frames when the local socket buffer backs up.
@@ -109,9 +109,6 @@ export class UnixSocketTransport implements RpcTransport {
   private handleConnection(socket: Socket): void {
     this.activeSockets.add(socket)
     const connectionId = `unix-${++this.nextConnectionSeq}`
-    let buffer = ''
-    let retainedBytes = 0
-    let oversized = false
     // One controller per in-flight dispatch: close aborts all, but completing one must not cancel siblings.
     const inflight = new Set<() => void>()
     // Byte silence does not mean death during slow dispatch; suspend idle reap until pending work completes. Local kernel close detects dead peers.
@@ -136,36 +133,20 @@ export class UnixSocketTransport implements RpcTransport {
       inflight.clear()
       this.activeSockets.delete(socket)
     })
-    socket.on('data', (chunk: string) => {
-      if (oversized) {
-        return
-      }
-      buffer += chunk
-      // setEncoding('utf8') keeps split codepoints intact, so chunk byte lengths add exactly.
-      retainedBytes += Buffer.byteLength(chunk, 'utf8')
-      // Bound oversized frames before they grow buffers and stall Electron main.
-      if (retainedBytes > MAX_LOCAL_RUNTIME_RPC_MESSAGE_BYTES) {
-        oversized = true
-        this.messageHandler?.('', (response) => {
-          socket.write(`${response}\n`)
-          socket.end()
-        })
-        return
-      }
-      if (!chunk.includes('\n')) {
-        return
-      }
-      let newlineIndex = buffer.indexOf('\n')
-      while (newlineIndex !== -1) {
-        const rawMessage = buffer.slice(0, newlineIndex).trim()
-        buffer = buffer.slice(newlineIndex + 1)
-        if (rawMessage) {
+    socket.on(
+      'data',
+      localRuntimeRpcLines(
+        (rawMessage) => {
           this.dispatchMessage(socket, connectionId, rawMessage, inflight, rearmIdleTimer)
+        },
+        () => {
+          this.messageHandler?.('', (response) => {
+            socket.write(`${response}\n`)
+            socket.end()
+          })
         }
-        newlineIndex = buffer.indexOf('\n')
-      }
-      retainedBytes = Buffer.byteLength(buffer, 'utf8')
-    })
+      )
+    )
   }
 
   // Only opted-in long polls arm keepalives; short RPCs pay no timer cost (design §3.1).
