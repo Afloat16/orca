@@ -1,0 +1,117 @@
+name: Verify Windows remote path cache aliases
+on:
+  push:
+    branches: [validate/windows-remote-paths-48150-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: 5e524d0dc3f544e6f9d3b9f9a90b4afa5fc719b0
+      SOURCE_TREE: adaa9591665a7678dcf45661d292cb217a80da8c
+      BASE_SHA: 50fef36444a082d0b7038714dc2cec6ad6c5d4d9
+    steps:
+      - name: Checkout exact production source
+        uses: actions/checkout@v6
+        with:
+          ref: 5e524d0dc3f544e6f9d3b9f9a90b4afa5fc719b0
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify immutable source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git diff --exit-code
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Run original required changed-code gate
+        if: runner.os == 'Linux'
+        run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=2 --timeout=20 | tee "$RUNNER_TEMP/windows-remote-path-changed-gate.log"
+      - name: Exercise remote metadata reads with real Git
+        run: pnpm test src/main/git/remotes/ --maxWorkers=2 | tee "$RUNNER_TEMP/windows-remote-path-tests.log"
+      - name: Prove Windows duplicate reads on the unchanged base
+        if: runner.os == 'Windows'
+        run: |
+          for source_path in src/main/git/remotes/remote-name-listing.ts src/main/git/remotes/remote-url-read-cache.ts src/main/git/remotes/remote-verbose-cache.ts; do
+            git show "$BASE_SHA:$source_path" > "$source_path"
+          done
+          set +e
+          pnpm test src/main/git/remotes/remote-url-probe.performance.test.ts --maxWorkers=2 --reporter=json --outputFile="$RUNNER_TEMP/windows-remote-path-baseline.json" > "$RUNNER_TEMP/windows-remote-path-baseline.log" 2>&1
+          baseline_exit=$?
+          set -e
+          git restore --source="$SOURCE_SHA" -- src/main/git/remotes/remote-name-listing.ts src/main/git/remotes/remote-url-read-cache.ts src/main/git/remotes/remote-verbose-cache.ts
+          test "$baseline_exit" = 1
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import path from 'node:path'
+          const result = JSON.parse(readFileSync(path.join(process.env.RUNNER_TEMP, 'windows-remote-path-baseline.json'), 'utf8'))
+          assert.equal(result.numFailedTests, 4)
+          assert.equal(result.numPassedTests, 1)
+          const failures = result.testResults.flatMap((suite) => suite.assertionResults).filter((test) => test.status === 'failed')
+          assert.deepEqual(failures.map((test) => test.title).sort(), [
+            'reuses signed remote URL across repeated and concurrent reads and invalidates on config edit',
+            'caches signed missing remotes and invalidates as soon as the remote is added',
+            'caches signed origin stand-in verbose remote probes and invalidates on remote edits',
+            'coalesces concurrent unsigned remote URL and stand-in probes without caching them'
+          ].sort())
+          console.log('Unchanged Windows base reproduces 4 duplicate-read regressions; changed-config concurrency control passes.')
+          for (const failure of failures) console.log(failure.title + ': ' + failure.failureMessages.join('\n'))
+          NODE
+          git diff --exit-code
+      - name: Execute the unmodified pre-commit hook
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name "Orca validation"
+          git config user.email "validation@example.invalid"
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: validate Windows remote path cache aliases" | tee "$RUNNER_TEMP/windows-remote-path-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Verify unchanged production source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-remote-path-${{ runner.os }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/windows-remote-path-changed-gate.log
+            ${{ runner.temp }}/windows-remote-path-tests.log
+            ${{ runner.temp }}/windows-remote-path-pre-commit.log
+            ${{ runner.temp }}/windows-remote-path-baseline.json
+            ${{ runner.temp }}/windows-remote-path-baseline.log
