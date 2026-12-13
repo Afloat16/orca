@@ -133,7 +133,7 @@ jobs:
                 preferPinnedWsPort: true, requirePinnedWsPort: port !== 0,
                 methods: [
                   defineMethod({ name: 'status.get', permission: 'workspace', share: 'not-shared', params: null,
-                    handler: () => ({ ...remoteRuntime.getStatus(), appVersion: version, remoteUpdateSupport: support, capabilities: [...(remoteRuntime.getStatus().capabilities ?? []), REMOTE_SERVER_UPDATE_CAPABILITY, ...(options.pinned === false ? [] : [REMOTE_SERVER_UPDATE_PINNED_CAPABILITY])] }) }),
+                    handler: () => ({ ...remoteRuntime.getStatus(), appVersion: version, remoteUpdateSupport: support, capabilities: [...(remoteRuntime.getStatus().capabilities ?? []).filter(capability => options.pinned !== false || capability !== REMOTE_SERVER_UPDATE_PINNED_CAPABILITY), REMOTE_SERVER_UPDATE_CAPABILITY, ...(options.pinned === false ? [] : [REMOTE_SERVER_UPDATE_PINNED_CAPABILITY])] }) }),
                   ...UPDATER_METHODS.filter(method => method.name !== 'updater.restartImpact'),
                   defineMethod({ name: 'updater.restartImpact', permission: 'workspace', share: 'not-shared', params: null, handler: () => impact })
                 ]
@@ -285,10 +285,14 @@ jobs:
           TS
       - name: Actual CLI, saved pairing, encrypted WebSocket, update RPC and restart
         run: |
+          set +e
           node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts "$FIXTURE" --maxWorkers=1 --testTimeout=30000 --hookTimeout=60000 --reporter=json --outputFile=paired-update-patched.json
+          smoke_exit=$?
+          set -e
           node <<'JS'
           const r = require('./paired-update-patched.json');
-          if (r.numPassedTests !== 8 || r.numFailedTests !== 0) throw Error(JSON.stringify(r));
+          console.log(JSON.stringify({ passed: r.numPassedTests, failed: r.numFailedTests, failures: r.testResults.flatMap(s => s.assertionResults).filter(t => t.status === 'failed') }));
+          if (r.numPassedTests !== 8 || r.numFailedTests !== 0) throw Error('Paired update wire scenarios failed');
           console.log('Eight actual CLI and paired RPC scenarios passed.');
           JS
       - name: Original SSH-only entry rejects the same paired server
