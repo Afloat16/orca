@@ -40,4 +40,4 @@ async function trial(useConptyDll, delay) {
   for (const bundled of [false, true]) {
     for (const delay of [0, 50]) await trial(bundled, delay);
   }
-})().catch(error => { console.error(error); process.exitCode = 1; });
+})().then(() => process.exit(0), error => { console.error(error); process.exit(1); });

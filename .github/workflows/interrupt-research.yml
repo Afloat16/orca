@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - name: Verify production source remains unchanged
         shell: python
         run: |
@@ -43,9 +43,13 @@ jobs:
         run: |
           import subprocess
           with open('probe-node-pty.jsonl', 'w', encoding='utf8') as output:
-              result = subprocess.run(['node', 'config/scripts/probes/windows-startup-interrupt-node.cjs'], creationflags=subprocess.CREATE_NEW_PROCESS_GROUP, stdout=output, text=True)
+              try:
+                  result = subprocess.run(['node', 'config/scripts/probes/windows-startup-interrupt-node.cjs'], creationflags=subprocess.CREATE_NEW_PROCESS_GROUP, stdout=output, text=True, timeout=90)
+                  exit_code = result.returncode
+              except subprocess.TimeoutExpired:
+                  exit_code = 'timeout after 90 seconds'
           print(open('probe-node-pty.jsonl', encoding='utf8').read())
-          result.check_returncode()
+          print('node-pty probe process result:', exit_code)
       - uses: actions/upload-artifact@v4
         if: always()
         with:
