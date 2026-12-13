@@ -1,3 +1,4 @@
+import { remoteProbeRepoPathKey } from './remote-probe-path-key'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { wslDistroForCommand } from '../../../shared/file-access/wsl-paths'
 import type { GitAdmissionTier } from '../../../shared/rpc-contract/source-control/git-admission-tier-params'
@@ -46,7 +47,7 @@ function resolveEffectiveContext(context: RemoteUrlProbeContext): RemoteUrlProbe
 }
 
 function remoteUrlCacheKey(context: RemoteUrlProbeContext, remoteName: string): string {
-  return `local:${context.wslDistro ?? 'host'}\0${context.repoPath}\0${remoteName}`
+  return `local:${context.wslDistro ?? 'host'}\0${remoteProbeRepoPathKey(context.repoPath, context.wslDistro)}\0${remoteName}`
 }
 
 function pruneRemoteUrlCache(now: number): void {
@@ -100,7 +101,7 @@ export async function readRemoteUrl(
   const key = [
     effective.wslDistro ?? '',
     effective.admissionTier ?? '',
-    effective.repoPath,
+    remoteProbeRepoPathKey(effective.repoPath, effective.wslDistro),
     remoteName
   ].join('\0')
   let read = scope.reads.get(key)

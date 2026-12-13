@@ -1,3 +1,4 @@
+import { remoteProbeRepoPathKey } from './remote-probe-path-key'
 import { wslDistroForCommand } from '../../../shared/file-access/wsl-paths'
 import { readEffectiveLocalGitConfigSignature } from './effective-git-config-signature'
 import { runCoalescedProbe, type CoalescedProbes } from './coalesced-probe'
@@ -59,7 +60,7 @@ function remoteNameListingCacheKey(
   repoPath: string,
   localGitOptions: RemoteNameListingGitOptions = {}
 ): string {
-  return `local:${localGitOptions.wslDistro ?? 'host'}\0${repoPath}`
+  return `local:${localGitOptions.wslDistro ?? 'host'}\0${remoteProbeRepoPathKey(repoPath, localGitOptions.wslDistro)}`
 }
 
 function pruneRemoteNameListingCache(now: number): void {
