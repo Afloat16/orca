@@ -19,15 +19,15 @@ jobs:
         os: [ubuntu-24.04, macos-15, windows-2025]
     env:
       ORCA_BACKGROUND_LAUNCH: '1'
-      SOURCE_SHA: c9d9753cbe175d7065d3976773d05e26797209e7
-      SOURCE_PARENT: b124fe5d3be91e12c08f4813e26b7978b8f69be8
-      SOURCE_TREE: df224e3c4bd216fc28becea69e7eb54830455426
+      SOURCE_SHA: d00a01a1c7b4245c8eddec92a127ce985789d455
+      SOURCE_PARENT: c9d9753cbe175d7065d3976773d05e26797209e7
+      SOURCE_TREE: 6ddd3cd7d6e222abaacff97321db66f7cc697449
       BASE_SHA: b124fe5d3be91e12c08f4813e26b7978b8f69be8
     steps:
       - name: Checkout exact production source
         uses: actions/checkout@v6
         with:
-          ref: c9d9753cbe175d7065d3976773d05e26797209e7
+          ref: d00a01a1c7b4245c8eddec92a127ce985789d455
           fetch-depth: 3
           persist-credentials: false
       - name: Verify immutable source
@@ -53,7 +53,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           git diff --exit-code
-          paths=(src/main/daemon/server/daemon-server-lifecycle.ts src/main/runtime/rpc/server/runtime-rpc-lifecycle.ts src/main/daemon/endpoint/publication/unix-socket-bind-fallback.ts src/main/daemon/server/daemon-listen-and-publish.ts src/main/runtime/rpc/server/runtime-rpc-socket-start.ts)
+          paths=(src/main/daemon/endpoint/publication/daemon-endpoint-lifecycle.ts src/main/daemon/endpoint/publication/daemon-endpoint-ownership.ts src/main/daemon/server/daemon-server-lifecycle.ts src/main/runtime/rpc/server/runtime-rpc-lifecycle.ts src/main/daemon/endpoint/publication/unix-socket-bind-fallback.ts src/main/daemon/server/daemon-listen-and-publish.ts src/main/runtime/rpc/server/runtime-rpc-socket-start.ts)
           trap 'git restore --source="$SOURCE_SHA" -- "${paths[@]}"' EXIT
           git restore --source="$BASE_SHA" -- "${paths[@]}"
           set +e
