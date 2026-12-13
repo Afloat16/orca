@@ -1,0 +1,117 @@
+name: Verify runtime RPC socket fallback scope
+on:
+  push:
+    branches: [validate/runtime-rpc-socket-fallback-scope-67112-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: f86102ddb91a18bc0ec6b416ba7b7ecfbc3ca1f6
+      SOURCE_PARENT: 9f0e42f27246de2db99b18f5424ca23f8227b9a1
+      SOURCE_TREE: a937a1a56f328d3887d6572d11dde03771b04543
+      BASE_SHA: b124fe5d3be91e12c08f4813e26b7978b8f69be8
+    steps:
+      - name: Checkout validation fixture
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 6
+          persist-credentials: false
+      - name: Preserve ordinary startup probe and select exact production source
+        run: |
+          cp config/diagnostics/runtime-rpc-ordinary-startup.review-probe.test.ts "$RUNNER_TEMP/runtime-rpc-ordinary-startup.review-probe.test.ts"
+          git checkout --detach "$SOURCE_SHA"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$SOURCE_PARENT"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git diff --exit-code
+          git diff --exit-code "$BASE_SHA" HEAD -- src/main/daemon/endpoint/publication/daemon-endpoint-lifecycle.ts src/main/daemon/endpoint/publication/daemon-endpoint-ownership.ts src/main/daemon/server/daemon-server-lifecycle.ts
+          test ! -e src/main/daemon/server/daemon-listen-and-publish.ts
+          test ! -e src/main/daemon/endpoint/publication/testing/daemon-socket-filesystem-fallback.test.ts
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Exercise published RPC discovery, real CLI traffic, normal startup and daemon controls
+        run: |
+          probe=src/main/runtime/rpc/server/runtime-rpc-ordinary-startup.review-probe.test.ts
+          cp "$RUNNER_TEMP/runtime-rpc-ordinary-startup.review-probe.test.ts" "$probe"
+          trap 'rm -f "$probe"' EXIT
+          pnpm test src/main/runtime/rpc/server/runtime-rpc-socket-filesystem-fallback.test.ts "$probe" src/main/daemon/endpoint/publication/testing/daemon-socket-endpoint-path.test.ts src/main/daemon/server/testing/daemon-startup-notice.test.ts src/main/daemon/launch/daemon-live-handover.test.ts src/main/daemon/launch/daemon-live-handover-rollforward.test.ts src/main/runtime/rpc/server/runtime-rpc-candidate-fence.test.ts --maxWorkers=2 | tee "$RUNNER_TEMP/socket-scope-tests.log"
+          rm "$probe"
+          trap - EXIT
+      - name: Verify unchanged upstream fails only the unsupported RPC startup
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          probe=src/main/runtime/rpc/server/runtime-rpc-ordinary-startup.review-probe.test.ts
+          cp "$RUNNER_TEMP/runtime-rpc-ordinary-startup.review-probe.test.ts" "$probe"
+          paths=(src/main/runtime/rpc/server/runtime-rpc-lifecycle.ts src/main/daemon/endpoint/publication/daemon-socket-endpoint-path.ts src/main/daemon/endpoint/publication/unix-socket-bind-fallback.ts src/main/runtime/rpc/server/runtime-rpc-socket-start.ts)
+          trap 'git restore --source="$SOURCE_SHA" -- "${paths[@]}"; rm -f "$probe"' EXIT
+          git restore --source="$BASE_SHA" -- "${paths[@]}"
+          set +e
+          node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts src/main/runtime/rpc/server/runtime-rpc-socket-filesystem-fallback.test.ts "$probe" --maxWorkers=2 --reporter=json --outputFile="$RUNNER_TEMP/socket-scope-baseline.json"
+          baseline_status=$?
+          set -e
+          git restore --source="$SOURCE_SHA" -- "${paths[@]}"
+          rm "$probe"
+          trap - EXIT
+          test "$baseline_status" -ne 0
+          node -e 'const fs=require("node:fs");const r=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+"/socket-scope-baseline.json","utf8"));const failed=r.testResults.flatMap(x=>x.assertionResults).filter(t=>t.status==="failed");if(r.numTotalTests!==2||r.numFailedTests!==1||r.numPassedTests!==1||!failed[0].fullName.includes("publishes the actual fallback endpoint")||!failed[0].failureMessages.join("\n").includes("Filesystem does not support Unix sockets"))throw Error(JSON.stringify(r));console.log("Original source: ordinary runtime/CLI succeeds; unsupported bind fails with ENOTSUP.")'
+      - name: Run original required changed-code gate
+        if: runner.os == 'Linux'
+        run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=1 --timeout=20 | tee "$RUNNER_TEMP/socket-scope-changed-gate.log"
+      - name: Execute the unmodified pre-commit hook
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name "Orca validation"
+          git config user.email "validation@example.invalid"
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: validate runtime RPC socket fallback scope" | tee "$RUNNER_TEMP/socket-scope-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Verify unchanged production source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+          test -z "$(git ls-files --others --exclude-standard src/main/runtime/rpc/server/)"
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: socket-scope-${{ runner.os }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/socket-scope-changed-gate.log
+            ${{ runner.temp }}/socket-scope-tests.log
+            ${{ runner.temp }}/socket-scope-pre-commit.log
+            ${{ runner.temp }}/socket-scope-baseline.json
