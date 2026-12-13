@@ -19,15 +19,15 @@ jobs:
         os: [ubuntu-24.04, windows-2025]
     env:
       ORCA_BACKGROUND_LAUNCH: '1'
-      SOURCE_SHA: 38cc28af6c1bb459e4b6b9f19e1566927c55355c
+      SOURCE_SHA: ccd7e5b325cc6acbd5a6516dc57698610cf97b09
       SOURCE_PARENT: f1c642e37787e03ac5456aced85d49aff2ecfdcb
-      SOURCE_TREE: 1817d40a0da23f3856e4be1c1faa43254b5b7f4c
+      SOURCE_TREE: cb80f584da0f40440313cfc96da8b01a37cbbecf
       BASE_SHA: d2979b397d862592ada789fef17dcc5b0b1518fe
     steps:
       - name: Checkout exact production source
         uses: actions/checkout@v6
         with:
-          ref: 38cc28af6c1bb459e4b6b9f19e1566927c55355c
+          ref: ccd7e5b325cc6acbd5a6516dc57698610cf97b09
           fetch-depth: 4
           persist-credentials: false
       - name: Verify immutable source

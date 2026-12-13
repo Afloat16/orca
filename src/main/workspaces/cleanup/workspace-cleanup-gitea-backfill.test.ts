@@ -57,7 +57,7 @@ function setup(numbers: number[]) {
         merged: true,
         html_url: `https://codeberg.org/cleanup/example/pulls/${number}`,
         head: { sha: 'a'.repeat(40), ref: `feature-${number}` },
-        updated_at: new Date().toISOString()
+        updated_at: '2026-12-01T00:00:00.000Z'
       }
     }
     if (path === `/repos/cleanup/example/commits/${'a'.repeat(40)}/status`) {
