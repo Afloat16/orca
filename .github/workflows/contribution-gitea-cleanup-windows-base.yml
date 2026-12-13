@@ -1,0 +1,43 @@
+name: Compare original Windows cleanup tests
+on:
+  push:
+    branches: [validate/gitea-cleanup-windows-base-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  original-base:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+    steps:
+      - name: Checkout unchanged upstream base
+        uses: actions/checkout@v6
+        with:
+          ref: d2979b397d862592ada789fef17dcc5b0b1518fe
+          persist-credentials: false
+      - name: Verify original source
+        run: |
+          test "$(git rev-parse HEAD)" = d2979b397d862592ada789fef17dcc5b0b1518fe
+          test "$(git rev-parse HEAD^{tree})" = 5aed9cdd352cf1b9d0676a9eed763d9b22b95eee
+          git diff --exit-code
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Run unchanged cleanup suites on original base
+        run: pnpm test src/main/ipc/workspace-cleanup/workspace-cleanup-pr-backfill.test.ts src/main/ipc/workspace-cleanup/workspace-cleanup-git-evidence-reuse.test.ts src/main/workspaces/cleanup/workspace-cleanup-squash-merged-branch.test.ts src/main/workspaces/cleanup/workspace-cleanup-bot-safety-holds.test.ts src/main/workspaces/cleanup/workspace-cleanup-bot-recheck-invariants.test.ts src/main/workspaces/cleanup/workspace-cleanup-terminal-recheck.test.ts --maxWorkers=2 | tee "$RUNNER_TEMP/gitea-cleanup-windows-base.log"
+      - name: Upload original-base evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gitea-cleanup-windows-original-base
+          retention-days: 7
+          path: ${{ runner.temp }}/gitea-cleanup-windows-base.log
