@@ -1,0 +1,135 @@
+name: Verify restored native worker lineage
+on:
+  push:
+    branches: [validate/restored-native-worker-lineage-40387-20261213]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: 75dbbdedf4ec5d9a09d569fdb647507acffc0228
+      SOURCE_TREE: e52c5ad74fd05cb09fe8fc72fd3a3065ac5bab8f
+      BASE_SHA: 3be2155c8ba86c9d87aa2a92a5530e70a5ef8d79
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Preserve validation diagnostics and select exact production source
+        run: |
+          cp .github/validation/restored-lineage-capture.test.ts "$RUNNER_TEMP/restored-lineage-capture.test.ts"
+          cp .github/validation/RestoredNativeLineage.fixture.tsx "$RUNNER_TEMP/RestoredNativeLineage.fixture.tsx"
+          cp .github/validation/restored-lineage-visibility.mjs "$RUNNER_TEMP/restored-lineage-visibility.mjs"
+          git checkout --detach "$SOURCE_SHA"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git diff --exit-code
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Verify durable reopen, clear lineage, current assignment, and projection controls
+        run: pnpm test src/main/runtime/orchestration/crew/restored-native-worker-lineage.test.ts src/main/runtime/orchestration/crew/agent-orchestration-graph-revision.test.ts src/main/runtime/orchestration/db/orchestration-db-perf-contracts.performance.test.ts --maxWorkers=2 | tee "$RUNNER_TEMP/lineage-targeted.log"
+      - name: Reproduce both regressions on the unchanged production source
+        if: runner.os == 'Linux'
+        run: |
+          FILES=(src/main/runtime/orchestration/crew/runtime-agent-orchestration-projection.ts src/main/runtime/orchestration/crew/runtime-agent-orchestration-scope.ts)
+          trap 'git restore --source="$SOURCE_SHA" --worktree -- "${FILES[@]}"' EXIT
+          git restore --source="$BASE_SHA" --worktree -- "${FILES[@]}"
+          set +e
+          pnpm test src/main/runtime/orchestration/crew/restored-native-worker-lineage.test.ts --maxWorkers=2 > "$RUNNER_TEMP/lineage-before-tests.log" 2>&1
+          TEST_EXIT=$?
+          set -e
+          cat "$RUNNER_TEMP/lineage-before-tests.log"
+          test "$TEST_EXIT" -ne 0
+          python - <<'PY'
+          import os,re,pathlib
+          log=re.sub(r'\x1b\[[0-9;]*m','',pathlib.Path(os.environ['RUNNER_TEMP'],'lineage-before-tests.log').read_text())
+          assert 'Test Files  1 failed (1)' in log, log[-6000:]
+          assert 'Tests  2 failed (2)' in log, log[-6000:]
+          assert 'expected undefined' in log, log[-6000:]
+          PY
+      - name: Run original changed-code gate
+        if: runner.os == 'Linux'
+        run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=1 --timeout=25 | tee "$RUNNER_TEMP/lineage-gate.log"
+      - name: Execute the unmodified pre-commit hook
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name "Orca validation"
+          git config user.email "validation@example.invalid"
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: validate restored native worker lineage" | tee "$RUNNER_TEMP/lineage-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Capture the real host before and after reopening persisted records
+        run: |
+          CAPTURE=src/main/runtime/orchestration/crew/restored-lineage-capture.test.ts
+          cp "$RUNNER_TEMP/restored-lineage-capture.test.ts" "$CAPTURE"
+          FILES=(src/main/runtime/orchestration/crew/runtime-agent-orchestration-projection.ts src/main/runtime/orchestration/crew/runtime-agent-orchestration-scope.ts)
+          trap 'git restore --source="$SOURCE_SHA" --worktree -- "${FILES[@]}"; rm -f "$CAPTURE"' EXIT
+          git restore --source="$BASE_SHA" --worktree -- "${FILES[@]}"
+          ORCA_LINEAGE_PHASE=before pnpm test "$CAPTURE" --maxWorkers=2 | tee "$RUNNER_TEMP/lineage-before-capture.log"
+          git restore --source="$SOURCE_SHA" --worktree -- "${FILES[@]}"
+          ORCA_LINEAGE_PHASE=after pnpm test "$CAPTURE" --maxWorkers=2 | tee "$RUNNER_TEMP/lineage-after-capture.log"
+      - name: Start the unchanged renderer with captured synthetic host output
+        run: |
+          FIXTURE_DIR=src/renderer/src/components/sidebar/workspace-card/activity
+          cp "$RUNNER_TEMP/RestoredNativeLineage.fixture.tsx" "$FIXTURE_DIR/RestoredNativeLineage.fixture.tsx"
+          cp "$RUNNER_TEMP/orca-lineage-before.json" "$FIXTURE_DIR/orca-lineage-before.json"
+          cp "$RUNNER_TEMP/orca-lineage-after.json" "$FIXTURE_DIR/orca-lineage-after.json"
+          pnpm exec vite --config config/vite.fixtures.config.ts --host 127.0.0.1 --port 5197 --strictPort > "$RUNNER_TEMP/lineage-vite.log" 2>&1 &
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:5197/fixtures.html > /dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/lineage-vite.log"
+          exit 1
+      - name: Verify actual sidebar nesting in hidden Chrome in both themes
+        run: node "$RUNNER_TEMP/restored-lineage-visibility.mjs" | tee "$RUNNER_TEMP/lineage-browser.log"
+      - name: Verify exact production source
+        if: always()
+        run: |
+          rm -f src/main/runtime/orchestration/crew/restored-lineage-capture.test.ts
+          rm -f src/renderer/src/components/sidebar/workspace-card/activity/RestoredNativeLineage.fixture.tsx
+          rm -f src/renderer/src/components/sidebar/workspace-card/activity/orca-lineage-before.json
+          rm -f src/renderer/src/components/sidebar/workspace-card/activity/orca-lineage-after.json
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: restored-native-lineage-${{ runner.os }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/lineage-*.log
+            ${{ runner.temp }}/orca-lineage-*.json
+            ${{ runner.temp }}/orca-lineage-*.png
