@@ -14,7 +14,7 @@ import {
 } from './chat-turn-activity-search'
 import { useTranslate } from '../../../i18n/use-translate'
 
-/** What a turn did, shown under its reply: each switch also has a Hide on its card. */
+/** Tool results and summaries shown alongside a turn. */
 export function ChatTurnActivitySetting({
   settings,
   updateSettings,
@@ -33,8 +33,23 @@ export function ChatTurnActivitySetting({
   const turnDiffsShown = nativeChatShowsTurnDiffSummary(settings)
   const openedPullRequestsShown = settings.nativeChatOpenedPullRequests !== false
   const ciResultLinesShown = nativeChatShowsCiResultLines(settings)
+  const mcpAppsAutoShow = settings.nativeChatMcpAppsAutoShow !== false
   return (
     <SettingsGroup id="chat-turn-activity" title={getChatTurnActivityTitle(t)}>
+      <SearchableSetting
+        {...entries.mcpApps}
+        id={entries.mcpApps.targetSectionId}
+        forceVisible={forceVisible}
+        className="max-w-none"
+      >
+        <SettingsSwitchRow
+          label={entries.mcpApps.title}
+          description={entries.mcpApps.description}
+          checked={mcpAppsAutoShow}
+          ariaLabel={entries.mcpApps.title}
+          onChange={() => updateSettings({ nativeChatMcpAppsAutoShow: !mcpAppsAutoShow })}
+        />
+      </SearchableSetting>
       <SearchableSetting
         {...entries.turnDiffs}
         id={entries.turnDiffs.targetSectionId}

@@ -63,6 +63,17 @@ export const getChatTurnActivityEntriesByKey = createLocalizedCatalog(
           ),
           ...translateSearchKeyword('components.settings.nativeChat.ciResultLinesSearchPr', 'PR')
         ]
+      },
+      mcpApps: {
+        targetSectionId: 'chat-mcp-apps-auto-show',
+        title: translate(
+          'components.settings.nativeChat.mcpAppsAutoShowTitle',
+          'Show MCP Apps automatically'
+        ),
+        description: translate(
+          'components.settings.nativeChat.mcpAppsAutoShowCopy',
+          'Shows interactive tool results in chat. Turn off to load each app only when you choose Show app.'
+        )
       }
     }) satisfies Record<string, SettingsSearchEntry>
 )

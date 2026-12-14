@@ -5,3 +5,12 @@ it("keeps a host reply's accepted-settings list out of what a paired browser sto
   const reply = { machineName: 'server', hostSettingWrites: ['branchPrefix', 'nestWorkspaces'] }
   expect(stripBrowserLocalRuntimeSettings(reply)).toEqual({ machineName: 'server' })
 })
+
+it('preserves the browser MCP App display choice across an unrelated host settings reply', () => {
+  const browser = { machineName: 'browser', nativeChatMcpAppsAutoShow: false }
+  const reply = { machineName: 'server', nativeChatMcpAppsAutoShow: true }
+  expect({ ...browser, ...stripBrowserLocalRuntimeSettings(reply) }).toEqual({
+    machineName: 'server',
+    nativeChatMcpAppsAutoShow: false
+  })
+})

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { useTranslate } from '@/i18n/use-translate'
+import { useAppStore } from '@/store/index'
 import {
   isToolCallBlock,
   type NativeChatBlock
@@ -31,19 +32,24 @@ type Loaded = { snapshot: McpAppSnapshot; appVersion: string } | 'unavailable' |
 /** Mount near the viewport, then keep the frame mounted so the app's state survives scrolling away. */
 function NativeChatMcpApp({
   owner,
-  app
+  app,
+  automaticallyShown
 }: {
   owner: NativeChatVisualOwner
   app: NativeChatMcpAppRef
+  automaticallyShown: boolean
 }): React.JSX.Element {
   const t = useTranslate()
   const boxRef = useRef<HTMLDivElement | null>(null)
   const [near, setNear] = useState(false)
   const [loaded, setLoaded] = useState<Loaded>(null)
   const [opened, setOpened] = useState(0)
+  const [explicitlyShown, setExplicitlyShown] = useState<boolean | null>(null)
+  const expanded = explicitlyShown ?? automaticallyShown
   const isVisible = useNativeChatPaneVisible()
   // A failed read is tried again when the chat shows again, as well as from its button.
-  if (!isVisible && loaded === 'unavailable') {
+  // Collapsing also drops the old frame's snapshot so its late teardown cannot retire a reopened app.
+  if ((!isVisible && loaded === 'unavailable') || (!expanded && loaded !== null)) {
     setLoaded(null)
   }
   const row = useMemo<McpAppRow>(
@@ -53,7 +59,7 @@ function NativeChatMcpApp({
 
   useEffect(() => {
     const element = boxRef.current
-    if (!element || near) {
+    if (!element || near || !expanded) {
       return
     }
     return observeTranscriptVisibility(element, (visible) => {
@@ -61,10 +67,10 @@ function NativeChatMcpApp({
         setNear(true)
       }
     })
-  }, [near])
+  }, [expanded, near])
 
   useEffect(() => {
-    if (!near || !isVisible || loaded) {
+    if (!expanded || !near || !isVisible || loaded) {
       return
     }
     let current = true
@@ -83,24 +89,45 @@ function NativeChatMcpApp({
     return () => {
       current = false
     }
-  }, [isVisible, loaded, near, row])
+  }, [expanded, isVisible, loaded, near, row])
 
-  if (loaded === 'unavailable') {
+  if (!expanded) {
     return (
-      <p className="mt-1 flex items-center gap-2 text-xs text-chat-foreground-faint">
-        {t('components.native-chat.mcpApp.unavailable', 'The {{server}} app is unavailable', {
-          server: app.server
-        })}
-        <Button size="xs" variant="ghost" onClick={() => setLoaded(null)}>
-          {t('components.native-chat.mcpApp.retry', 'Try again')}
+      <div className="mt-1 flex items-center justify-between gap-2 rounded-lg border border-border px-3 py-2 text-xs text-chat-foreground-faint">
+        <span>
+          {t('components.native-chat.mcpApp.title', '{{server}} app', { server: app.server })}
+        </span>
+        <Button
+          size="xs"
+          variant="ghost"
+          aria-expanded={false}
+          onClick={() => setExplicitlyShown(true)}
+        >
+          {t('components.native-chat.mcpApp.show', 'Show app')}
         </Button>
-      </p>
+      </div>
     )
   }
   return (
     <div ref={boxRef} className="mt-1">
+      {!automaticallyShown ? (
+        <div className="mb-1 flex justify-end">
+          <Button size="xs" variant="ghost" aria-expanded onClick={() => setExplicitlyShown(false)}>
+            {t('components.native-chat.mcpApp.hide', 'Hide app')}
+          </Button>
+        </div>
+      ) : null}
       {/* A hidden chat keeps no app running; showing it again starts the app anew. */}
-      {loaded ? (
+      {loaded === 'unavailable' ? (
+        <p className="flex items-center gap-2 text-xs text-chat-foreground-faint">
+          {t('components.native-chat.mcpApp.unavailable', 'The {{server}} app is unavailable', {
+            server: app.server
+          })}
+          <Button size="xs" variant="ghost" onClick={() => setLoaded(null)}>
+            {t('components.native-chat.mcpApp.retry', 'Try again')}
+          </Button>
+        </p>
+      ) : loaded ? (
         <NativeChatMcpAppFrame
           key={opened}
           onRetired={() => setLoaded((current) => (current === loaded ? null : current))}
@@ -125,13 +152,16 @@ function NativeChatMcpApp({
   )
 }
 
-/** A run's apps show without opening it, as the images its tools returned do. */
+/** A run's apps follow the display preference without opening the tool call. */
 export function NativeChatMcpApps({
   blocks
 }: {
   blocks: readonly NativeChatBlock[]
 }): React.JSX.Element | null {
   const owner = useNativeChatVisualOwner()
+  const automaticallyShown = useAppStore(
+    (state) => state.settings?.nativeChatMcpAppsAutoShow !== false
+  )
   const apps = useMemo(
     () => blocks.flatMap((block) => (isToolCallBlock(block) && block.mcpApp ? [block.mcpApp] : [])),
     [blocks]
@@ -142,7 +172,12 @@ export function NativeChatMcpApps({
   return (
     <>
       {apps.map((app) => (
-        <NativeChatMcpApp key={app.itemId} owner={owner} app={app} />
+        <NativeChatMcpApp
+          key={app.itemId}
+          owner={owner}
+          app={app}
+          automaticallyShown={automaticallyShown}
+        />
       ))}
     </>
   )

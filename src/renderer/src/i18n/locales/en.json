@@ -24633,7 +24633,8 @@
         "show": "Show app",
         "stopped": "The {{server}} app stopped",
         "title": "{{server}} app",
-        "unavailable": "The {{server}} app is unavailable"
+        "unavailable": "The {{server}} app is unavailable",
+        "hide": "Hide app"
       },
       "mcp": {
         "title": "MCP servers",
@@ -25715,7 +25716,9 @@
         "composerMarkdownTitle": "Format Markdown as you type",
         "composerMarkdownCopy": "Shows bold, lists, headings and code blocks styled in the message box. The agent still gets exactly the Markdown you typed.",
         "composerMarkdownSearchMarkdown": "markdown",
-        "composerMarkdownSearchRichText": "rich text"
+        "composerMarkdownSearchRichText": "rich text",
+        "mcpAppsAutoShowTitle": "Show MCP Apps automatically",
+        "mcpAppsAutoShowCopy": "Shows interactive tool results in chat. Turn off to load each app only when you choose Show app."
       },
       "voice": {
         "dictationLanguage": {
