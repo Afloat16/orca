@@ -10,6 +10,7 @@ import type { RemoveManagedWorktreeOptions } from '../../runtime/workspaces/cata
 import type { PRInfo } from '../../../shared/github/pull-requests/pull-request-types'
 import type { Repo } from '../../../shared/repository/repo-types'
 import type { RuntimeWorktreePsSummary } from '../../../shared/worktree/catalog/runtime-worktree-contracts'
+import { composeWorktreeId } from '../../../shared/worktree/id'
 import type { RuntimeTerminalSummary } from '../../../shared/terminal/runtime/runtime-terminal-contracts'
 import type { TerminalProcessInspection } from '../../../shared/terminal/pty/lifecycle/terminal-process-inspection'
 import { getDefaultWorkspaceCleanupRules } from '../../../shared/workspace-cleanup/workspace-cleanup-policy'
@@ -42,7 +43,7 @@ function createRepoWithSquashedFeature(branch: string): {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'orca-cleanup-squash-')))
   tempDirs.push(root)
   const repoPath = join(root, 'repo')
-  const checkout = join(root, 'wt')
+  const worktreePath = join(root, 'wt')
   mkdirSync(repoPath, { recursive: true })
   git(repoPath, ['init', '-b', 'main'])
   git(repoPath, ['config', 'user.email', 'test@example.com'])
@@ -52,9 +53,8 @@ function createRepoWithSquashedFeature(branch: string): {
   writeFileSync(join(repoPath, 'file.txt'), 'base\n')
   git(repoPath, ['add', 'file.txt'])
   git(repoPath, ['commit', '-m', 'init'])
-  git(repoPath, ['worktree', 'add', '-b', branch, checkout, 'main'])
-  // Git owns the spelling of checkout IDs, including drive separators on Windows.
-  const worktreePath = git(checkout, ['rev-parse', '--show-toplevel'])
+  git(repoPath, ['worktree', 'add', '-b', branch, worktreePath, 'main'])
+  const gitWorktreePath = git(worktreePath, ['rev-parse', '--show-toplevel'])
   writeFileSync(join(worktreePath, 'file.txt'), 'branch change\n')
   git(worktreePath, ['add', 'file.txt'])
   git(worktreePath, ['commit', '-m', 'feature commit'])
@@ -71,7 +71,7 @@ function createRepoWithSquashedFeature(branch: string): {
     addedAt: 1,
     kind: 'git'
   }
-  return { repo, worktreeId: `${repo.id}::${worktreePath}`, worktreePath, prHead }
+  return { repo, worktreeId: composeWorktreeId(repo.id, gitWorktreePath), worktreePath, prHead }
 }
 
 const NOW = 2_000_000_000_000
