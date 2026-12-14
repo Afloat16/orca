@@ -33,7 +33,10 @@ import { withRepoRefMaintenancePaused } from '../../refs/maintenance/local-repo-
 import { bumpWorktreeScanGeneration, listWorktreeGraph } from '../catalog/worktree-scan-cache'
 import { invalidateSparseCheckoutState } from '../sparse-checkout/worktree-sparse-checkout-cache'
 import { runUnderWorktreeDeleteLimit } from './worktree-delete-limit'
-import { recheckSubmoduleCheckoutBeforeForce } from './worktree-removal-preflight'
+import {
+  assertVerifiedMergedCheckoutHead,
+  recheckSubmoduleCheckoutBeforeForce
+} from './worktree-removal-preflight'
 import { removeWindowsCheckout, usesNativeWindowsRemoval } from './windows-worktree-removal'
 import { listWorktreesStrict } from '../catalog/worktree-listing'
 import { isWorktreePathMissing } from '../../../workspaces/removal/worktree-removal-safety'
@@ -173,6 +176,7 @@ async function performRemoveWorktree(
       }
     } else {
       const { hadMarker, expectedRoot } = await captureHostPreGitRemoveState(targetPath, options)
+      await assertVerifiedMergedCheckoutHead(targetPath, cleanupOptions)
       try {
         await gitExecFileAsync(args, execOptions)
       } catch (error) {
@@ -196,6 +200,7 @@ async function performRemoveWorktree(
           throw error
         }
         await options.beforeCheckoutDelete?.()
+        await assertVerifiedMergedCheckoutHead(targetPath, cleanupOptions)
         await gitExecFileAsync(['worktree', 'remove', '--force', worktreePath], execOptions)
       }
       await removeCheckoutLeftByGit(worktreePath, options, expectedRoot)
