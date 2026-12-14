@@ -1,0 +1,136 @@
+name: Verify Sheets ambiguous-key current-main integration
+on:
+  push:
+    branches: [validate/sheets-ambiguity-main-61599-20261214]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: 226a0598647a0da9b9bcf209c4baaac26ed1b541
+      SOURCE_TREE: c8ee4a183992b280fabb80dda3105ca4b1122d53
+      SOURCE_PARENT: b1d95a5618d89e53bc5e1eb1ac434ac483f8511c
+      BASE_SHA: bf4fba203b9a68030be491f86ef06b3bb51c2b6c
+    steps:
+      - name: Checkout exact production source
+        uses: actions/checkout@v6
+        with:
+          ref: 226a0598647a0da9b9bcf209c4baaac26ed1b541
+          fetch-depth: 8
+          persist-credentials: false
+      - name: Verify immutable source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$SOURCE_PARENT"
+          test "$(git rev-parse HEAD^2)" = "$BASE_SHA"
+          git diff --exit-code
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Exercise ambiguous stored keys and current-main controls
+        run: |
+          pnpm test src/main/google/google-sheets-upsert-existing-keys.test.ts src/main/google/google-sheets-upsert-duplicate-input.test.ts src/main/google/google-sheets-linked-tab.test.ts --maxWorkers=2 | tee "$RUNNER_TEMP/sheets-ambiguity-tests.log"
+      - name: Prove the stored-key regression on current main
+        run: |
+          paths=(src/main/google/google-sheets-upsert-keys.ts src/main/google/google-sheets.ts)
+          trap 'git restore --source="$SOURCE_SHA" -- "${paths[@]}"' EXIT
+          git restore --source="$BASE_SHA" -- "${paths[@]}"
+          set +e
+          pnpm test src/main/google/google-sheets-upsert-existing-keys.test.ts --maxWorkers=2 --reporter=json --outputFile="$RUNNER_TEMP/sheets-ambiguity-before.json" > "$RUNNER_TEMP/sheets-ambiguity-before.log" 2>&1
+          regression_status=$?
+          set -e
+          git restore --source="$SOURCE_SHA" -- "${paths[@]}"
+          trap - EXIT
+          git diff --exit-code
+          test "$regression_status" -ne 0
+          node <<'JS'
+          const fs = require('node:fs')
+          const report = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/sheets-ambiguity-before.json', 'utf8'))
+          const failures = report.testResults.flatMap(s => s.assertionResults).filter(t => t.status === 'failed')
+          if (report.numFailedTests !== 1 || report.numPassedTests !== 0 || failures.length !== 1 ||
+              (report.numRuntimeErrorTestSuites ?? 0) !== 0 ||
+              !failures[0].fullName.includes('refuses ambiguous stored keys before changing any row') ||
+              !failures[0].failureMessages.some(m => m.includes('promise resolved') && m.includes('instead of rejecting'))) {
+            throw new Error(JSON.stringify({failed: report.numFailedTests, passed: report.numPassedTests, failures}))
+          }
+          console.log('Ambiguous stored-key regression fails on current main; candidate source restored.')
+          JS
+      - name: Run original required changed-code gate
+        if: runner.os == 'Linux'
+        run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=1 --timeout=20 | tee "$RUNNER_TEMP/sheets-ambiguity-changed-gate.log"
+      - name: Execute the unmodified pre-commit hook
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name "Orca validation"
+          git config user.email "validation@example.invalid"
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: validate Sheets ambiguous-key integration" | tee "$RUNNER_TEMP/sheets-ambiguity-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Capture formatter diagnostics from a separate copy after failure
+        if: failure() && runner.os == 'Linux'
+        run: |
+          node <<'JS'
+          const fs = require('node:fs')
+          const path = require('node:path')
+          const { execFileSync } = require('node:child_process')
+          const root = path.join(process.env.RUNNER_TEMP, 'sheets-ambiguity-format-copy')
+          const originals = new Map()
+          const files = ['src/cli/specs/google-files.ts','src/main/google/google-sheets-upsert-existing-keys.test.ts','src/main/google/google-sheets-upsert-keys.ts','src/main/google/google-sheets.ts']
+          for (const file of files) {
+            const content = execFileSync('git', ['show', process.env.SOURCE_SHA + ':' + file], { encoding: 'utf8' })
+            originals.set(file, content)
+            fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
+            fs.writeFileSync(path.join(root, file), content)
+          }
+          execFileSync('pnpm', ['exec', 'oxfmt', '--write', '--config', '.oxfmtrc.json', ...files.map(file => path.join(root, file))], { stdio: 'inherit' })
+          const changes = files.flatMap(file => {
+            const content = fs.readFileSync(path.join(root, file), 'utf8')
+            return content === originals.get(file) ? [] : [{ path: file, content }]
+          })
+          const evidence = JSON.stringify({ source: process.env.SOURCE_SHA, changes })
+          fs.writeFileSync(path.join(process.env.RUNNER_TEMP, 'sheets-ambiguity-format.json'), evidence)
+          console.log('FORMAT_REPAIR_JSON=' + evidence)
+          JS
+      - name: Verify unchanged production source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sheets-ambiguity-${{ runner.os }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/sheets-ambiguity-*.log
+            ${{ runner.temp }}/sheets-ambiguity-*.json
