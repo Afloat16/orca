@@ -1,0 +1,154 @@
+name: Verify published calendar availability gate
+on:
+  push:
+    branches: [validate/calendar-unknown-availability-20261214]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: 63fa62caa6e042014969f433e195b702142804fb
+      SOURCE_TREE: 914440a46f7f04fcb2a35214aa6c103c7456c36c
+      SOURCE_PARENT: 257cc7b8ee1b6494eb08aa49e042cc5fd62290a7
+      BASE_SHA: 257cc7b8ee1b6494eb08aa49e042cc5fd62290a7
+    steps:
+      - name: Checkout exact production source
+        uses: actions/checkout@v6
+        with:
+          ref: 63fa62caa6e042014969f433e195b702142804fb
+          fetch-depth: 16
+          persist-credentials: false
+      - name: Verify immutable source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$SOURCE_PARENT"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git diff --exit-code
+          git diff --cached --exit-code
+          git show --no-patch --format='%H%n%T%n%P' HEAD | tee "$RUNNER_TEMP/orca-calendar-source-before.log"
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Restore the existing production replay
+        run: |
+          mkdir -p .git/validation
+          cat > ".git/validation/availability-assertions.ts" <<'PROOF'
+          import assert from 'node:assert/strict'
+          import { suggestCalendarTime } from '../../src/main/google/google-calendar-free-time'
+          import { GoogleToolError, type GoogleApi } from '../../src/main/google/google-api-client'
+          
+          const now = Date.parse('2026-11-03T09:00:00Z')
+          function apiFor(calendars: unknown): GoogleApi {
+            return {
+              email: 'owner@example.test',
+              get: async () => { throw new Error('Unexpected read') },
+              find: async (_service, url, read) => {
+                assert.ok(url.endsWith('/calendarList/primary'))
+                return read({ id: 'primary', timeZone: 'UTC' })
+              },
+              send: async (_service, _write, read) => {
+                const value = read({ calendars })
+                assert.notEqual(value, null, 'Production schema accepts fixture')
+                return value!
+              },
+              bytes: async () => { throw new Error('Unexpected download') }
+            }
+          }
+          async function main() {
+            for (const { errors, reason } of [
+              { errors: [{}], reason: "Google couldn't share their availability" },
+              { errors: [{ reason: '' }], reason: "Google couldn't share their availability" },
+              { errors: [{}, { reason: 'notFound' }], reason: "Orca can't see their calendar" },
+              { errors: [{ reason: 'notFound' }], reason: "Orca can't see their calendar" },
+              { errors: [{ reason: 'providerFailure' }], reason: 'Google said providerFailure' }
+            ]) {
+              const view = await suggestCalendarTime(apiFor({
+                primary: { busy: [] }, 'sam@example.test': { errors }
+              }), { with: ['sam@example.test'], duration: '30m', now })
+              assert.deepEqual(view.unknown, [{ email: 'sam@example.test', reason }])
+            }
+            const available = await suggestCalendarTime(apiFor({
+              primary: { busy: [] },
+              'sam@example.test': { errors: [], busy: [{ start: '2026-11-03T09:00:00Z', end: '2026-11-03T10:00:00Z' }] }
+            }), { with: ['sam@example.test'], duration: '30m', now })
+            assert.deepEqual(available.unknown, [])
+            assert.equal(available.slots[0]?.start, '2026-11-03T10:00:00.000Z')
+            const missing = await suggestCalendarTime(apiFor({ primary: { busy: [] } }),
+              { with: ['sam@example.test'], duration: '30m', now })
+            assert.deepEqual(missing.unknown, [{ email: 'sam@example.test', reason: "Orca can't see their calendar" }])
+            await assert.rejects(suggestCalendarTime(apiFor({ primary: { errors: [{}] } }),
+              { with: [], duration: '30m', now }), GoogleToolError)
+            console.log('PASS: 8 production-schema cases (3 missing-detail regressions, 5 controls)')
+          }
+          main().catch(error => { console.error(error); process.exitCode = 1 })
+          PROOF
+      - name: Replay the existing production assertions
+        run: node --import tsx ".git/validation/availability-assertions.ts" 2>&1 | tee "$RUNNER_TEMP/orca-calendar-replay.log"
+      - name: Run original complete changed-check gate
+        run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=1 --timeout=20 2>&1 | tee "$RUNNER_TEMP/orca-calendar-changed-gate.log"
+      - name: Exercise the unmodified normal commit hook
+        run: |
+          git diff --exit-code
+          git diff --cached --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name "Orca validation"
+          git config user.email "validation@example.invalid"
+          git reset --soft "$BASE_SHA"
+          test "$(git write-tree)" = "$SOURCE_TREE"
+          git diff --cached --name-only | tee "$RUNNER_TEMP/orca-calendar-hook-staged-files.txt"
+          GIT_TRACE2_EVENT="$RUNNER_TEMP/orca-calendar-hook-trace.jsonl" git commit -m "ci: validate published orca-calendar source" 2>&1 | tee "$RUNNER_TEMP/orca-calendar-hook.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          python - <<'PY_HOOK'
+          import json, os
+          from pathlib import Path
+          rows = [json.loads(line) for line in Path(os.environ["RUNNER_TEMP"], "orca-calendar-hook-trace.jsonl").read_text().splitlines()]
+          starts = [row for row in rows if row.get("event") == "child_start" and row.get("child_class") == "hook" and row.get("hook_name") == "pre-commit"]
+          assert len(starts) == 1, starts
+          start = starts[0]
+          assert start["argv"] == [".husky/_/pre-commit"], start
+          assert any(row.get("event") == "child_exit" and row.get("sid") == start["sid"] and row.get("child_id") == start["child_id"] and row.get("code") == 0 for row in rows)
+          print("Verified the unmodified pre-commit hook ran and exited 0.")
+          PY_HOOK
+          git checkout --detach "$SOURCE_SHA"
+      - name: Verify unchanged production source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$SOURCE_PARENT"
+          git diff --exit-code
+          git diff --cached --exit-code
+          git show --no-patch --format='%H%n%T%n%P' HEAD | tee "$RUNNER_TEMP/orca-calendar-source-after.log"
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: orca-calendar-complete-gate-Linux
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/orca-calendar-source-before.log
+            ${{ runner.temp }}/orca-calendar-replay.log
+            ${{ runner.temp }}/orca-calendar-changed-gate.log
+            ${{ runner.temp }}/orca-calendar-hook.log
+            ${{ runner.temp }}/orca-calendar-hook-trace.jsonl
+            ${{ runner.temp }}/orca-calendar-hook-staged-files.txt
+            ${{ runner.temp }}/orca-calendar-source-after.log
