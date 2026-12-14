@@ -23,6 +23,8 @@ export type TerminalCreateOptions = {
   shellOverride?: string
   claudeAgentTeamsSourceCommand?: string
   cwd?: string
+  /** Main-owned launch choice: a missing requested folder must fail, not start in the root. */
+  requireCwd?: boolean
   /** The caller's own measured pane size; wins over the group's measured size and the 120x40 fallback. */
   initialSize?: { cols: number; rows: number }
   env?: Record<string, string>

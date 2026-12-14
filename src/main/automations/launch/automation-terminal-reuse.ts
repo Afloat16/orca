@@ -1,4 +1,7 @@
+import { normalizeRuntimePathForComparison } from '../../../shared/file-access/cross-platform-path'
+import { resolveAgentStartDirectory } from '../../agent-launch/agent-launch-start-directory'
 import { getRepoExecutionHostId } from '../../../shared/execution-host/execution-host'
+import { automationStartDir } from '../../../shared/automations/launch/automation-start-dir'
 import { isFreshNonDoneAgentStatus } from '../../../shared/agent-status/contracts/agent-status-freshness'
 import { getTuiAgentRestSignal } from '../../../shared/agent-status/title/tui-agent-rest-signal'
 import type { Automation } from '../../../shared/automations/automation-definition'
@@ -176,6 +179,24 @@ export async function sendToReusableSession(
 
   // Why after the busy checks: a busy stale pane still refuses so one worktree never runs twice;
   // only an idle pane on the account selected before a switch is left for a fresh launch.
+  if (automationStartDir(session.previous) !== automationStartDir(automation)) {
+    return null
+  }
+  if (automation.startDir) {
+    const requestedDirectory = await resolveAgentStartDirectory(
+      runtime,
+      `id:${worktreeId}`,
+      automation.startDir
+    )
+    request.gate.check()
+    if (
+      !session.previous.launchDirectory ||
+      normalizeRuntimePathForComparison(session.previous.launchDirectory) !==
+        normalizeRuntimePathForComparison(requestedDirectory)
+    ) {
+      return null
+    }
+  }
   const staleCodexAccount = await launchedOnAnotherCodexAccount(runtime, automation.agentId, ptyId)
   request.gate.check()
   if (staleCodexAccount) {
@@ -208,6 +229,9 @@ export async function sendToReusableSession(
   return {
     workspaceId: worktreeId,
     workspaceDisplayName,
+    ...(session.previous.launchDirectory
+      ? { launchDirectory: session.previous.launchDirectory }
+      : {}),
     terminalHandle: session.handle,
     terminalSessionId: session.previous.terminalSessionId,
     terminalPaneKey: session.previous.terminalPaneKey,

@@ -1,5 +1,9 @@
 import type { AutomationSchedulePreset } from '../../shared/automations/automation-definition'
 import {
+  normalizeWorkspaceStartDir,
+  WORKSPACE_START_DIR_ERROR
+} from '../../shared/agent-launch/contracts/workspace-start-dir'
+import {
   normalizeTaskSourceContext,
   type TaskSourceContext
 } from '../../shared/work-items/task-source-context'
@@ -224,6 +228,18 @@ export function getReuseSessionFlag(flags: Map<string, string | boolean>): boole
 export function getBaseBranchFlag(flags: Map<string, string | boolean>): string | null | undefined {
   const value = getOptionalStringFlagAllowingEmpty(flags, 'base-branch')
   return value === undefined ? undefined : value.trim() || null
+}
+
+export function getStartDirFlag(flags: Map<string, string | boolean>): string | null | undefined {
+  const value = getOptionalStringFlagAllowingEmpty(flags, 'start-dir')
+  if (value === undefined || !value.trim()) {
+    return value === undefined ? undefined : null
+  }
+  const normalized = normalizeWorkspaceStartDir(value)
+  if (normalized === null) {
+    throw new RuntimeClientError('invalid_argument', WORKSPACE_START_DIR_ERROR)
+  }
+  return normalized === '.' ? null : normalized
 }
 
 export function getSourceContextFlag(

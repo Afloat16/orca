@@ -63,6 +63,7 @@ export type PtySpawnStartupTarget = {
 type PtySpawnStartupArgs = {
   worktreeId: string | undefined
   cwd: string | undefined
+  requireCwd?: boolean
   /** Its worktree can imply the WSL distro. */
   sessionId: string | undefined
   connectionId?: string | null
@@ -238,6 +239,7 @@ async function resolveStartupCwdWithFallback(
       prevalidatedCwd = validationCwd
     }
     if (
+      !args.requireCwd &&
       wslStartupCwdExists !== true &&
       (!isWslUncPath(validationCwd) || wslStartupCwdExists === false) &&
       startupWorkspaceCwd
@@ -251,7 +253,8 @@ async function resolveStartupCwdWithFallback(
     }
   }
   const allowMissingCwdFallback =
-    !wslRuntimeOwnsStartupCwd || (wslStartupCwdExists !== true && wslWorkspaceCwdExists === true)
+    !args.requireCwd &&
+    (!wslRuntimeOwnsStartupCwd || (wslStartupCwdExists !== true && wslWorkspaceCwdExists === true))
   let didFallbackToWorkspaceRootCwd = false
   let missingCwdProvenAbsent = false
   const probedDirectories = new Map<string, boolean | null>()

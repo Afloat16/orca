@@ -4,7 +4,6 @@ import type {
   AutomationUpdateInput
 } from '../../shared/automations/automation-definition'
 import type { AutomationRun } from '../../shared/automations/history/automation-run'
-import type { WorkspaceRunContext } from '../../shared/work-items/task-source-context'
 import type { AutomationDestination } from '../../shared/automations/ownership/automation-owner-precondition'
 import type { CommandHandler } from '../dispatch/dispatch'
 import {
@@ -36,10 +35,10 @@ import {
   readAutomationRunsPage
 } from './automation-runs-paging'
 import { RuntimeClientError } from '../runtime/connection/types'
-import { resolveCurrentWorktreeSelector } from '../workspace-selection/workspace-selector'
-import { getExplicitTarget } from './automation-target-flags'
+import { getExplicitTarget, resolveDefaultTarget } from './automation-target-flags'
 import {
   getBaseBranchFlag,
+  getStartDirFlag,
   getEnabledFlag,
   getOptionalProviderFlag,
   getProviderFlag,
@@ -85,25 +84,6 @@ type AutomationCreateParams = Omit<AutomationCreateInput, 'projectId' | 'timezon
 type AutomationUpdateParams = AutomationUpdateInput & {
   repo?: string
   workspace?: string
-}
-
-async function resolveDefaultTarget(
-  flags: Map<string, string | boolean>,
-  cwd: string,
-  client: Parameters<CommandHandler>[0]['client']
-): Promise<{ repo?: string; workspace?: string; runContext?: WorkspaceRunContext }> {
-  const target = await getExplicitTarget(flags, cwd, client)
-  if (target.repo || target.workspace || client.isRemote) {
-    return target
-  }
-  try {
-    return { workspace: await resolveCurrentWorktreeSelector(cwd, client, 'workspace') }
-  } catch (error) {
-    if (error instanceof RuntimeClientError && error.code === 'selector_ambiguous') {
-      throw error
-    }
-    return {}
-  }
 }
 
 // Read the authoritative owner for fencing; older hosts omit it and impose no precondition.
@@ -161,6 +141,7 @@ export const AUTOMATION_HANDLERS: Record<string, CommandHandler> = {
       workspace: target.workspace,
       workspaceMode,
       baseBranch: getBaseBranchFlag(flags) ?? undefined,
+      startDir: getStartDirFlag(flags),
       reuseSession: getReuseSessionFlag(flags),
       ...getTimezoneFlags(flags),
       enabled: getEnabledFlag(flags),
@@ -214,6 +195,7 @@ export const AUTOMATION_HANDLERS: Record<string, CommandHandler> = {
       workspace: target.workspace,
       workspaceMode: getWorkspaceModeFlag(flags),
       baseBranch: getBaseBranchFlag(flags),
+      startDir: getStartDirFlag(flags),
       reuseSession: getReuseSessionFlag(flags),
       ...getTimezoneFlags(flags),
       enabled: getEnabledFlag(flags),

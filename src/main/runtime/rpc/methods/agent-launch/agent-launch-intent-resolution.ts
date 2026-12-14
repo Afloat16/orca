@@ -53,6 +53,7 @@ async function agentLaunchIntent(
     // `null` means "no arguments" and must survive; only absence falls back to the settings default.
     ...(params.agentArgs !== undefined ? { agentArgs: params.agentArgs } : {}),
     ...(params.cwd ? { cwd: params.cwd } : {}),
+    ...(params.startDir ? { startDir: params.startDir } : {}),
     ...(params.launchSource ? { launchSource: params.launchSource } : {}),
     ...(paneKey ? { paneKey } : {}),
     ...(params.sessionId ? { sessionId: params.sessionId } : {}),

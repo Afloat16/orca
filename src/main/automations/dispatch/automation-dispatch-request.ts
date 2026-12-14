@@ -156,6 +156,7 @@ export async function requestAutomationDispatch(
   await ctx.runs.updateRun({
     runId: run.id,
     status: 'dispatching',
+    startDir: automation.startDir ?? null,
     workspaceId: automation.workspaceId,
     error: null
   })

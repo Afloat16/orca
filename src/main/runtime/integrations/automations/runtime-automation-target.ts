@@ -140,6 +140,7 @@ type BotOwnedSettings = {
   sourceContext?: unknown
   repo?: string
   workspace?: string
+  startDir?: string | null
   workspaceMode?: string
 }
 
@@ -165,6 +166,7 @@ export function assertNoBotOwnedSettings(input: BotOwnedSettings, botAgent: stri
     input.sourceContext ||
     input.repo !== undefined ||
     input.workspace !== undefined ||
+    input.startDir != null ||
     (input.workspaceMode !== undefined && input.workspaceMode !== 'existing')
   ) {
     throw new Error("A bot automation runs with the bot's own agent, session and folder.")
@@ -256,4 +258,27 @@ export async function withCheckedBotChat(
       ...(target.chat.toConversation ? { toConversation: true as const } : {})
     }
   }
+}
+
+export function assertAutomationSessionReuseTarget(
+  reuseSession: boolean | undefined,
+  workspaceMode: AutomationWorkspaceMode
+): void {
+  if (reuseSession && workspaceMode !== 'existing') {
+    throw new Error('Session reuse requires an existing workspace target.')
+  }
+}
+
+export async function resolveCurrentAutomationRepo(
+  resolvers: RuntimeAutomationTargetResolvers,
+  input: RuntimeAutomationTargetInput,
+  current: Automation
+): Promise<Repo> {
+  const host = parseExecutionHostId(input.runContext?.hostId ?? current.runContext?.hostId)
+  return resolvers.showRepo(
+    hostQualifiedRepoSelector(
+      `id:${current.projectId}`,
+      host?.kind === 'runtime' ? 'local' : host?.id
+    )
+  )
 }

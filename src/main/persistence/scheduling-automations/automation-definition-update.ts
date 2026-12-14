@@ -1,4 +1,5 @@
 import { retainAutomationReselectionContexts } from './automation-host-reselection'
+import { automationStartDir } from '../../../shared/automations/launch/automation-start-dir'
 import { getRepoSshConnectionId } from '../../../shared/execution-host/execution-host'
 import type { Repo } from '../../../shared/repository/repo-types'
 import { findAutomationRepoForWrite } from '../../../shared/automations/ownership/automation-repo-target'
@@ -208,6 +209,9 @@ export function mergeAutomationUpdate(
     delete merged.sourceContext
   }
   applyAutomationSetupTrust(merged, definedUpdates, current)
+  if (merged.startDir !== undefined) {
+    merged.startDir = automationStartDir(merged)
+  }
   delete merged.launchSetup
   for (const key of ['surface', 'launchPreferences', 'agentArgs', 'extraAgentArgs'] as const) {
     delete merged[key]

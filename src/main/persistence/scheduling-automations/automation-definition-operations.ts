@@ -1,4 +1,5 @@
 import { automationCreateIdentity } from './automation-create-identity'
+import { automationStartDir } from '../../../shared/automations/launch/automation-start-dir'
 import { getRepoSshConnectionId } from '../../../shared/execution-host/execution-host'
 import type { Repo } from '../../../shared/repository/repo-types'
 import { findAutomationRepoForWrite } from '../../../shared/automations/ownership/automation-repo-target'
@@ -133,6 +134,7 @@ export function createAutomation(
     schedulerOwner,
     workspaceMode: input.workspaceMode,
     workspaceId,
+    ...(input.startDir !== undefined ? { startDir: automationStartDir(input) } : {}),
     baseBranch: input.workspaceMode === 'new_per_run' ? (input.baseBranch ?? null) : null,
     setupDecision: normalizeAutomationSetupDecisionForWorkspaceMode(
       input.workspaceMode,

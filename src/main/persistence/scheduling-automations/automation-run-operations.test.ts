@@ -1,7 +1,11 @@
 import { expect, it } from 'vitest'
 import type { Automation } from '../../../shared/automations/automation-definition'
 import { getDefaultPersistedState } from '../../../shared/orca-profiles/constants'
-import { createAutomationRun, type AutomationRunOperations } from './automation-run-operations'
+import {
+  createAutomationRun,
+  updateAutomationRun,
+  type AutomationRunOperations
+} from './automation-run-operations'
 
 const slot = Date.parse('2026-11-30T09:30:00Z')
 
@@ -45,4 +49,37 @@ it('keeps a scheduled run distinct from a Run Now row at the same timestamp', ()
   expect(scheduled.id).not.toBe(manual.id)
   expect(scheduled.trigger).toBe('scheduled')
   expect(createAutomationRun(operations, automation, slot, 'scheduled').id).toBe(scheduled.id)
+})
+
+it('pins the dispatch start folder across later run updates', () => {
+  const operations: AutomationRunOperations = {
+    state: getDefaultPersistedState('/home/test'),
+    flush: () => {},
+    recordManualRun: () => {},
+    getWorkspaceDisplayName: () => null
+  }
+  const run = createAutomationRun(operations, automation, slot)
+  const dispatching = updateAutomationRun(operations, {
+    runId: run.id,
+    status: 'dispatching',
+    startDir: 'packages/app'
+  })
+  expect(dispatching.startDir).toBe('packages/app')
+  updateAutomationRun(operations, {
+    runId: run.id,
+    status: 'dispatched',
+    launchDirectory: '/repo/packages/app'
+  })
+  const completed = updateAutomationRun(operations, {
+    runId: run.id,
+    status: 'completed',
+    startDir: null,
+    launchDirectory: '/repo/packages/other'
+  })
+  expect(completed.startDir).toBe('packages/app')
+  expect(completed.launchDirectory).toBe('/repo/packages/app')
+  expect(operations.state.automationRuns?.[0]).toMatchObject({
+    startDir: 'packages/app',
+    launchDirectory: '/repo/packages/app'
+  })
 })

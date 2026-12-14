@@ -5,10 +5,9 @@ import { decideAgentLaunchIntentMode } from './agent-launch-intent-mode'
 
 import { assertAgentPromptRequestActive } from '../runtime/terminal/input/agent-prompt-signals'
 import { parsePaneKey } from '../../shared/workspace-layout/stable-pane-id'
-import {
-  type AgentLaunchResult,
-  withoutReservedAgentCreateFields,
-  type AgentLaunchModeReceipt
+import type {
+  AgentLaunchResult,
+  AgentLaunchModeReceipt
 } from '../../shared/agent-launch/contracts/agent-launch-intent'
 import {
   combineLaunchWarnings,
@@ -34,7 +33,6 @@ import {
 
 import {
   assertLegacyHostTarget,
-  createLaunchPromptInputs,
   createdWorkspaceReport,
   legacyHostCreateResult
 } from './agent-launch-legacy-host'
@@ -42,8 +40,7 @@ import {
   AgentLaunchStructuredSessionRefusedError,
   assertTerminalLaunchAdmissible,
   terminalLaunchInputs,
-  type AgentLaunchStructuredSurface,
-  type AgentLaunchWorkspaceFactory
+  type AgentLaunchStructuredSurface
 } from './agent-launch-surface-factories'
 import type { AgentLaunchExecution, AgentLaunchSurfaceExecution } from './agent-launch-execution'
 import {
@@ -52,6 +49,7 @@ import {
 } from './agent-launch-created-workspace'
 
 import { opening, type AgentLaunchOpening } from './agent-launch-opening'
+import { resolveWorkspace } from './agent-launch-workspace-placement'
 
 export type { AgentLaunchExecution } from './agent-launch-execution'
 
@@ -101,7 +99,8 @@ export async function openAgentLaunch(
   }
 
   const launch =
-    (intent.target.kind === 'create-worktree' && preflight.mode === 'structured') ||
+    (intent.target.kind === 'create-worktree' &&
+      (preflight.mode === 'structured' || intent.startDir)) ||
     intent.target.kind === 'create-folder-workspace'
       ? beginCreatedWorkspaceLaunch(runtime, intent.agent)
       : undefined
@@ -220,44 +219,6 @@ function published(execution: AgentLaunchExecution, surface: AgentLaunchResult):
   return surface
 }
 
-async function resolveWorkspace(
-  execution: AgentLaunchExecution,
-  preflight: AgentLaunchModeReceipt,
-  onWorkspaceCreated?: (worktreeId: string) => void
-): Promise<Awaited<ReturnType<AgentLaunchWorkspaceFactory['createWorktree']>>> {
-  const { intent } = execution
-  if (intent.target.kind === 'existing') {
-    const { worktree: worktreeId, connectionId, workspacePath } = intent.target
-    return { worktreeId, connectionId, workspacePath, startupTerminalHandle: undefined }
-  }
-  const workspaces = execution.workspaces
-  if (!workspaces) {
-    throw new Error('agent_launch_workspace_factory_required')
-  }
-  execution.onStage?.('worktree_create')
-  const createWorkspace =
-    intent.target.kind === 'create-folder-workspace'
-      ? workspaces.createFolderWorkspace?.bind(workspaces)
-      : workspaces.createWorktree.bind(workspaces)
-  if (!createWorkspace) {
-    throw new Error('agent_launch_workspace_factory_required')
-  }
-  const created = await createWorkspace({
-    // Reserved fields must come from the launch intent, not a stale create payload.
-    create: withoutReservedAgentCreateFields(intent.target.create),
-    ...(onWorkspaceCreated ? { onWorkspaceCreated } : {}),
-    ...(preflight.mode === 'structured' ? { promisedAgentChat: true } : {}),
-    startupAgent: preflight.mode === 'structured' ? undefined : intent.agent,
-    ...createLaunchPromptInputs(execution, preflight.mode),
-    ...(preflight.mode === 'structured' ? {} : terminalLaunchInputs(intent))
-  })
-  // Without a startup terminal, no command carried the prompt; delivery is still owed.
-  const { promptRodeLaunchCommand, ...rest } = created
-  return rest.startupTerminalHandle && promptRodeLaunchCommand
-    ? { ...rest, promptRodeLaunchCommand: true }
-    : rest
-}
-
 /** Keep the structured create receipt for prompt settlement. */
 export type CreatedSurface = {
   outcome: AgentLaunchResult['outcome']
@@ -278,6 +239,7 @@ async function createSurface(
     const session = await surfaces.createStructuredSession({
       worktreeId: workspace.worktreeId,
       agent: intent.agent,
+      ...(intent.startDir ? { startDir: intent.startDir } : {}),
       ...(intent.sessionOptions ? { options: intent.sessionOptions } : {}),
       ...(intent.chatOptions ? { chatOptions: intent.chatOptions } : {}),
       ...(intent.sessionId ? { sessionId: intent.sessionId } : {}),

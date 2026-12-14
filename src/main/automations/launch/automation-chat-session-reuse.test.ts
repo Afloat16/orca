@@ -14,7 +14,7 @@ vi.mock('../../runtime/session-tabs/chat/background-chat-tab-publication', () =>
 function reuse(savedWorkspaceId: string, automationWorkspaceId: string) {
   const store = {
     readOnly: false,
-    selectWritableRecord: () => ({ kind: 'writable' }),
+    selectWritableRecord: () => ({ kind: 'writable', record: {} }),
     isSessionUnreadable: () => false,
     getConversation: () => ({
       provider: 'claude',

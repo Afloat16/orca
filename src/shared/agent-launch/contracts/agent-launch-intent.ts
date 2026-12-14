@@ -47,6 +47,8 @@ export type AgentLaunchIntent = {
   agentArgs?: string | null
   /** An outside-workspace cwd forces a terminal via tui_launch_command; structured sessions cannot start in another directory. */
   cwd?: string
+  /** Host-validated workspace-relative folder, shared by Chat and Terminal. */
+  startDir?: string
   /** Caller-only UI source for agent_started telemetry; never affects launch behavior. */
   launchSource?: string
   /** Caller-placed tab's pane identity; not a route input, and refused if already live. */

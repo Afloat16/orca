@@ -1,4 +1,6 @@
 import { automationTerminalLaunchInputs } from '../../../shared/automations/launch/automation-launch-setup'
+import { resolveAgentStartDirectory } from '../../agent-launch/agent-launch-start-directory'
+import { waitForStructuredSetup } from '../../runtime/rpc/methods/agent-launch/agent-launch-worktree-creation'
 import { getRepoExecutionHostId } from '../../../shared/execution-host/execution-host'
 // Automations observe PTYs, so launch terminal agents regardless of the chat default.
 
@@ -59,11 +61,13 @@ export async function launchAutomationTerminalAgent(
       return reused
     }
   }
+  let launchedDirectory: string | undefined
   const execution: AgentLaunchSurfaceExecution = {
     runtime,
     signal: gate.signal,
     intent: {
       agent,
+      ...(automation.startDir ? { startDir: automation.startDir } : {}),
       // The workspace factory supplies create arguments from the automation.
       target:
         automation.workspaceMode === 'new_per_run'
@@ -73,12 +77,16 @@ export async function launchAutomationTerminalAgent(
     },
     terminalOnly: true,
     workspaces: {
-      createWorktree: async ({ startupAgent, startupPrompt }) => {
+      createWorktree: async ({ startupAgent, startupPrompt, onWorkspaceCreated }) => {
         gate.check()
-        if (startupAgent === undefined) {
+        if (startupAgent === undefined && !automation.startDir) {
           throw new Error(TERMINAL_ONLY_MESSAGE)
         }
-        const { startupPrompt: _prompt, ...create } = buildAutomationWorktreeCreateArgs({
+        const {
+          startupPrompt: _prompt,
+          startupAgent: _agent,
+          ...create
+        } = buildAutomationWorktreeCreateArgs({
           automation,
           run,
           repo: target.repo
@@ -91,7 +99,11 @@ export async function launchAutomationTerminalAgent(
           },
           ...create,
           signal: gate.signal,
-          startupAgent,
+          ...(onWorkspaceCreated ? { onWorkspaceCreated } : {}),
+          ...(startupAgent ? { startupAgent } : {}),
+          ...(automation.startDir
+            ? { awaitTerminalProvisioning: true, observeSetupCompletion: true }
+            : {}),
           ...(startupPrompt
             ? {
                 startupPrompt,
@@ -102,6 +114,19 @@ export async function launchAutomationTerminalAgent(
               }
             : {})
         })
+        if (automation.startDir) {
+          await waitForStructuredSetup(runtime, created.setupReceipt)
+          gate.check()
+          return {
+            worktreeId: created.worktree.id,
+            workspacePath: created.worktree.path,
+            startupTerminalHandle: undefined,
+            ...(created.warning ? { warning: created.warning } : {}),
+            ...(created.setupTrustMismatch
+              ? { setupTrustMismatch: created.setupTrustMismatch }
+              : {})
+          }
+        }
         const startup = created.startupTerminal
         if (!startup?.handle) {
           const message =
@@ -135,9 +160,13 @@ export async function launchAutomationTerminalAgent(
       createTerminalAgent: async ({ worktreeId, startupPrompt }) => {
         gate.check()
         const resolved = selectedWorkspace
-        if (!resolved) {
+        if (!resolved && automation.workspaceMode === 'existing') {
           throw new Error('The target workspace is no longer available.')
         }
+        const cwd = automation.startDir
+          ? await resolveAgentStartDirectory(runtime, `id:${worktreeId}`, automation.startDir)
+          : undefined
+        gate.check()
         let promptRodeLaunchCommand = false
         const launched = await runtime.launchAgentTerminal(
           `id:${worktreeId}`,
@@ -145,6 +174,7 @@ export async function launchAutomationTerminalAgent(
             agent,
             prompt: startupPrompt ?? '',
             title: run.title,
+            ...(cwd ? { cwd, requireCwd: true } : {}),
             suppressStartupUpdatePrompt: true,
             ...automationTerminalLaunchInputs(automation),
             // Run now is the user's act and may start a stopped WSL distro; a scheduled run never does.
@@ -155,12 +185,15 @@ export async function launchAutomationTerminalAgent(
               promptRodeLaunchCommand = carried
             }
           },
-          {
-            worktree: resolved,
-            repo: target.repo,
-            folderWorkspace: selectedTarget?.scope.folderWorkspace ?? undefined
-          }
+          resolved
+            ? {
+                worktree: resolved,
+                repo: target.repo,
+                folderWorkspace: selectedTarget?.scope.folderWorkspace ?? undefined
+              }
+            : undefined
         )
+        launchedDirectory = cwd
         return {
           handle: launched.handle,
           terminalCreation: launched,
@@ -190,6 +223,7 @@ export async function launchAutomationTerminalAgent(
       worktreeId,
       selectedWorkspace?.displayName ?? null
     ),
+    ...(launchedDirectory ? { launchDirectory: launchedDirectory } : {}),
     delivery: opened.settlement.then((settled) => ({
       error:
         settled.status === 'rejected'

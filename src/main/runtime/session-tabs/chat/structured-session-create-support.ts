@@ -1,4 +1,5 @@
 import { AGENT_CHAT_PERMISSION_MODE_OPTION_ID } from '../../../../shared/agent-launch/permissions/agent-chat-permission-mode'
+import { resolveStructuredSessionCreateDirectory } from '../../agent-session/launch/structured-session-create-directory'
 import { resolveStructuredAgentSessionForkIntent } from '../../../native-chat/agent-session-wire/acquisition/structured-agent-session-fork-intent'
 import {
   captureStructuredAgentCliSource,
@@ -25,12 +26,6 @@ import { hasPersistedStructuredAgentSessionStore as hasPersistedStructuredAgentS
 import { ensureStructuredAgentSessionHostUnlessRefused } from '../../agent-session/installation/structured-agent-session-host-refusal'
 import { ensureStructuredAgentSessionHostAfterStartupOpen } from '../../agent-session/installation/structured-agent-session-runtime'
 import { getProfileUserDataPath } from '../../../orca-profiles/profile-storage-paths'
-import { isFloatingWorkspaceSelector } from '../../../../shared/workspace/identity/floating-workspace-worktree'
-import { folderIdOfSelector } from '../../../../shared/workspace/identity/workspace-scope'
-import {
-  isLocalBotHomeDirectory,
-  lookupFolderWorkspace
-} from '../../../workspaces/cleanup/chat-history/deleted-bot-home-paths'
 import type { AgentSessionAccountHome } from '../../../../shared/agent-session/lifecycle/accounts/agent-session-account-home'
 import type { StructuredAgentId } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
 
@@ -86,6 +81,9 @@ export abstract class OrcaRuntimeWithGetStructuredAgentSessionCreateSupport exte
   async resolveStructuredAgentSessionCreateIntent(
     input: StructuredAgentSessionCreateIntentInput
   ): Promise<AgentSessionAttachParams & { hostLaunchDirectory?: string }> {
+    if (input.startDir && (input.forkFrom || input.resumeFrom)) {
+      throw new Error('A resumed conversation keeps its original start directory.')
+    }
     if (input.resumeFrom) {
       const { providerSessionId } = input.resumeFrom
       try {
@@ -110,16 +108,11 @@ export abstract class OrcaRuntimeWithGetStructuredAgentSessionCreateSupport exte
             (source) => this.getStructuredAgentCliSourceRoute(source)
           )
         : undefined)
-    const botFolderId = folderIdOfSelector(input.worktree)
-    const botFolder = botFolderId
-      ? lookupFolderWorkspace(this.requireStore(), botFolderId)
-      : undefined
-    const botHomeFolder = botFolder && !botFolder.connectionId ? botFolder.folderPath : undefined
-    const hostLaunchDirectory = isFloatingWorkspaceSelector(input.worktree)
-      ? (await this.resolveRuntimeFileTarget(input.worktree)).worktree.path
-      : isLocalBotHomeDirectory(botHomeFolder)
-        ? botHomeFolder
-        : undefined
+    const hostLaunchDirectory = await resolveStructuredSessionCreateDirectory(
+      this,
+      input.worktree,
+      input.startDir
+    )
     // A fork runs where its source runs, and an adopted conversation where it was saved.
     const resolved = input.forkFrom
       ? await resolveStructuredAgentSessionForkIntent({

@@ -46,6 +46,7 @@ const NOT_WITH_BOT_FLAGS = [
   'source-context',
   'workspace-mode',
   'base-branch',
+  'start-dir',
   'reuse-session',
   'fresh-session'
 ]

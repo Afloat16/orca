@@ -81,6 +81,8 @@ export type Automation = {
   schedulerOwner: AutomationSchedulerOwner
   workspaceMode: AutomationWorkspaceMode
   workspaceId: string | null
+  /** Folder inside each run's workspace; absent/null starts at its root. */
+  startDir?: string | null
   baseBranch: string | null
   setupDecision?: SetupDecision
   /** Hash of the setup content approved with `run`; a run whose branch content differs skips setup. Older automations omit it. */
@@ -124,6 +126,7 @@ export type AutomationCreateInput = {
   projectId: string
   workspaceMode: AutomationWorkspaceMode
   workspaceId?: string | null
+  startDir?: string | null
   baseBranch?: string | null
   setupDecision?: SetupDecision
   setupTrustHash?: string
@@ -153,6 +156,7 @@ export type AutomationUpdateInput = { launchSetupPatch?: AutomationLaunchSetupPa
     | 'projectId'
     | 'workspaceMode'
     | 'workspaceId'
+    | 'startDir'
     | 'baseBranch'
     | 'setupDecision'
     | 'setupTrustHash'

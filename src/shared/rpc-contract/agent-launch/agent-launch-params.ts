@@ -16,6 +16,7 @@ import { LaunchSourceParam } from './launch-source-param'
 import { TerminalTabIdParam } from '../terminal/agent-session-params'
 import { SessionId } from '../structured-agent-session/structured-agent-session-identifiers'
 import { AgentLaunchAccountEnv } from '../../agent-launch/startup/agent-launch-account-env'
+import { WorkspaceStartDir } from './workspace-start-dir-param'
 
 const LaunchAgent = lazyZodSchema(() =>
   z.custom<TuiAgent>(isTuiAgent, { message: 'Unknown TUI agent' })
@@ -73,6 +74,8 @@ export const AgentLaunch = lazyZodSchema(() =>
     agentArgs: z.string().nullable().optional(),
     /** Terminal-only cwd; structured launches downgrade rather than silently ignoring it. */
     cwd: z.string().min(1, 'Empty launch cwd').optional(),
+    /** Workspace-relative folder for a fresh Chat or Terminal; requires agent.launch.start-dir.v1. */
+    startDir: WorkspaceStartDir.optional(),
     launchSource: LaunchSourceParam.optional(),
     /** Caller reserves identity, not placement; validate verbatim adoption so reservations match.
      * Structured launches use its tab half as tabId; reused terminals ignore it. paneKey reports the actual pane.

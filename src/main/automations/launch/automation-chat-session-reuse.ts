@@ -1,4 +1,7 @@
 import type { AutomationRun } from '../../../shared/automations/history/automation-run'
+import { automationStartDir } from '../../../shared/automations/launch/automation-start-dir'
+import { resolveAgentStartDirectory } from '../../agent-launch/agent-launch-start-directory'
+import { normalizeRuntimePathForComparison } from '../../../shared/file-access/cross-platform-path'
 import type { Automation } from '../../../shared/automations/automation-definition'
 import type { AutomationRunCompletionObservation } from '../observation/run-completion-watcher'
 import { automationRunFailure } from '../../../shared/automations/history/automation-run-failure-copy'
@@ -24,6 +27,8 @@ export async function reuseAutomationChat(
   runtime: OrcaRuntimeService,
   { automation, run, runs, gate }: AutomationChatLaunchRequest
 ): Promise<AutomationChatAgentLaunch | null> {
+  const requestedDirectory = automationStartDir(automation)
+  let launchDirectory: Promise<string> | undefined
   let preparationError: { error: unknown } | undefined
   const store = await runtime.openAgentSessionRecordStore().catch((error: unknown) => {
     preparationError = { error }
@@ -72,12 +77,27 @@ export async function reuseAutomationChat(
       }
       if (
         current.provider !== automation.agentId ||
+        automationStartDir(previous) !== requestedDirectory ||
+        (requestedDirectory !== null && selected.record.launchDirectory === undefined) ||
         // Either drive-separator spelling names the same workspace.
         !automation.workspaceId ||
         windowsDriveSeparatorKey(current.location.workspaceId) !==
           windowsDriveSeparatorKey(automation.workspaceId)
       ) {
         continue
+      }
+      if (selected.record.launchDirectory !== undefined) {
+        launchDirectory ??= resolveAgentStartDirectory(
+          runtime,
+          `id:${automation.workspaceId}`,
+          requestedDirectory ?? '.'
+        )
+        if (
+          normalizeRuntimePathForComparison(selected.record.launchDirectory) !==
+          normalizeRuntimePathForComparison(await launchDirectory)
+        ) {
+          continue
+        }
       }
       if (preparationError || !host) {
         throw preparationError?.error ?? new Error('Chat host is unavailable')

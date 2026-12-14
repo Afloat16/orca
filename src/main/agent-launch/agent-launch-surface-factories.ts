@@ -1,4 +1,5 @@
 import type { RuntimeTerminalCreate } from '../../shared/terminal/runtime/runtime-terminal-create-contract'
+import { requireWorkspaceStartDir } from '../../shared/agent-launch/contracts/workspace-start-dir'
 /**
  * The factories `executeAgentLaunch` is handed: how a surface and a workspace are BUILT once the
  * executor has decided which. Separate from the executor because they are the contract each caller
@@ -27,6 +28,7 @@ import { assertOpenCodeModelLaunchPreferencesAbsent } from '../opencode/model-la
 export type AgentLaunchSurfaceFactory = {
   createStructuredSession(args: {
     worktreeId: string
+    startDir?: string
     agent: StructuredAgentId
     chatOptions?: Readonly<Record<string, string>>
     options?: Readonly<Record<string, unknown>>
@@ -41,6 +43,7 @@ export type AgentLaunchSurfaceFactory = {
   }): Promise<AgentLaunchStructuredSurface>
   createTerminalAgent(args: {
     worktreeId: string
+    startDir?: string
     agent: TuiAgent
     options?: Readonly<Record<string, unknown>>
     /** Offer on argv; promptRodeLaunchCommand confirms whether the typed line carried it. */
@@ -159,6 +162,12 @@ export function assertTerminalLaunchAdmissible(
   intent: AgentLaunchIntent | AgentLaunchParams,
   mode: AgentLaunchMode
 ): void {
+  if (intent.startDir) {
+    requireWorkspaceStartDir(intent.startDir)
+  }
+  if (intent.startDir && (intent.cwd || intent.reuseTerminal)) {
+    throw new Error('Start directory requires a fresh agent and cannot be combined with cwd.')
+  }
   if (
     mode === 'terminal' &&
     isStructuredOnlyWorkerLaunchPreferences(intent.agent) &&
@@ -185,6 +194,7 @@ export function terminalLaunchInputs(intent: AgentLaunchIntent) {
     // `null` is a value the caller meant, so this tests for absence rather than falsiness.
     ...(intent.agentArgs !== undefined ? { agentArgs: intent.agentArgs } : {}),
     ...(intent.cwd ? { cwd: intent.cwd } : {}),
+    ...(intent.startDir ? { startDir: intent.startDir } : {}),
     ...(intent.launchSource ? { launchSource: intent.launchSource } : {}),
     ...(intent.paneKey ? { paneKey: intent.paneKey } : {}),
     ...(intent.accountEnv ? { accountEnv: intent.accountEnv } : {})

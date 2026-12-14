@@ -1,5 +1,3 @@
-import { hostQualifiedRepoSelector } from '../../workspaces/catalog/runtime-repo-selector'
-import { parseExecutionHostId } from '../../../../shared/execution-host/execution-host'
 import type { AutomationService } from '../../../automations/automation-service'
 import type {
   Automation,
@@ -132,6 +130,7 @@ export class RuntimeAutomationController {
     const [
       {
         assertAutomationBotAtWrite,
+        assertAutomationSessionReuseTarget,
         botAutomationAgent,
         botAutomationTarget,
         requireCreatableAutomationBot,
@@ -152,9 +151,7 @@ export class RuntimeAutomationController {
       : await resolveRuntimeAutomationTarget(this.resolvers, input)
     beforeWrite?.()
     assertAutomationRunContextMatchesTarget(input.runContext, target.repo)
-    if (input.reuseSession && target.workspaceMode !== 'existing') {
-      throw new Error('Session reuse requires an existing workspace target.')
-    }
+    assertAutomationSessionReuseTarget(input.reuseSession, target.workspaceMode)
     const { on: rules, bot: botTarget } = await botAutomationCreateRules(this, bot, input)
     const chosen = destination ?? input.destination
     return await this.webhooks.save(bot && { botId: bot.id }, rules, async (on, id) => {
@@ -176,6 +173,7 @@ export class RuntimeAutomationController {
           projectId: target.projectId,
           workspaceMode: target.workspaceMode,
           workspaceId: target.workspaceId,
+          startDir: input.startDir,
           baseBranch: input.baseBranch,
           setupDecision: input.setupDecision,
           setupTrustHash: input.setupTrustHash,
@@ -208,7 +206,13 @@ export class RuntimeAutomationController {
     const current = this.show(id)
     const [
       { copyRuntimeAutomationPatchValues, hasRuntimeAutomationUpdateValue },
-      { assertAutomationBotAtWrite, assertThreadReplies, resolveRuntimeAutomationTarget },
+      {
+        assertAutomationBotAtWrite,
+        assertAutomationSessionReuseTarget,
+        assertThreadReplies,
+        resolveRuntimeAutomationTarget,
+        resolveCurrentAutomationRepo
+      },
       { assertAutomationRunContextMatchesTarget },
       { assertBotPlacesUnchanged },
       { patchBotAutomationUpdate }
@@ -238,9 +242,7 @@ export class RuntimeAutomationController {
       const target = await resolveRuntimeAutomationTarget(this.resolvers, updates, current)
       resolvedRepo = target.repo ?? undefined
       assertAutomationRunContextMatchesTarget(updates.runContext, target.repo)
-      if (patch.reuseSession === true && target.workspaceMode !== 'existing') {
-        throw new Error('Session reuse requires an existing workspace target.')
-      }
+      assertAutomationSessionReuseTarget(patch.reuseSession, target.workspaceMode)
       Object.assign(patch, {
         projectId: target.projectId,
         workspaceMode: target.workspaceMode,
@@ -253,17 +255,11 @@ export class RuntimeAutomationController {
       hasRuntimeAutomationUpdateValue(updates, 'runContext') &&
       current.projectId
     ) {
-      const host = parseExecutionHostId(updates.runContext?.hostId ?? current.runContext?.hostId)
-      const repo = await this.resolvers.showRepo(
-        hostQualifiedRepoSelector(
-          `id:${current.projectId}`,
-          host?.kind === 'runtime' ? 'local' : host?.id
-        )
-      )
+      const repo = await resolveCurrentAutomationRepo(this.resolvers, updates, current)
       assertAutomationRunContextMatchesTarget(updates.runContext, repo)
     }
-    if (!targetChanged && patch.reuseSession && current.workspaceMode !== 'existing') {
-      throw new Error('Session reuse requires an existing workspace target.')
+    if (!targetChanged) {
+      assertAutomationSessionReuseTarget(patch.reuseSession, current.workspaceMode)
     }
     const owner = current.bot ? { botId: current.bot.botId, current } : null
     return await this.webhooks.save(owner, patch.on, async (on) => {

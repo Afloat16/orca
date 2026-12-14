@@ -137,6 +137,10 @@ export type AutomationRun = {
   status: AutomationRunStatus
   trigger: AutomationRunTrigger
   workspaceId: string | null
+  /** Launch folder captured at dispatch; legacy runs started at the workspace root. */
+  startDir?: string | null
+  /** Canonical folder the terminal agent actually started in. */
+  launchDirectory?: string
   /** Keep run history understandable after workspace deletion removes live metadata. */
   workspaceDisplayName?: string | null
   /** 'chat' for a structured-session run (a bot or a chat-surface automation), whose id is chatSessionId. */
@@ -222,6 +226,9 @@ export type AutomationDispatchResult = Pick<
   chatSessionId?: string | null
   status: AutomationRunStatus
   workspaceId?: string | null
+  startDir?: string | null
+  /** Canonical folder the terminal agent actually started in. */
+  launchDirectory?: string
   workspaceDisplayName?: string | null
   terminalSessionId?: string | null
   terminalPaneKey?: string | null
@@ -240,13 +247,25 @@ export type AutomationDispatchResult = Pick<
   setupSkippedContent?: SetupTrustMismatch
 }
 
-/** Merge durable pre-start failure flags onto a run update; late results never flip a cancelled run to retryable. */
-export function runStartFailureFlags(
-  result: Pick<AutomationDispatchResult, 'notStarted' | 'retryableStartFailure'>,
-  current: Pick<AutomationRun, 'error' | 'notStarted' | 'retryableStartFailure'>
-): Pick<AutomationRun, 'notStarted' | 'retryableStartFailure'> {
+/** Capture the first dispatch folder and retain pre-start failures without making cancelled runs retryable. */
+export function runStartMetadata(
+  result: Pick<
+    AutomationDispatchResult,
+    'status' | 'startDir' | 'launchDirectory' | 'notStarted' | 'retryableStartFailure'
+  >,
+  current: Pick<
+    AutomationRun,
+    'status' | 'error' | 'launchDirectory' | 'notStarted' | 'retryableStartFailure'
+  >
+): Pick<AutomationRun, 'startDir' | 'launchDirectory' | 'notStarted' | 'retryableStartFailure'> {
   const cancelled = current.error === AUTOMATION_RUN_CANCELLED_ERROR
   return {
+    ...(current.status === 'pending' && result.status === 'dispatching'
+      ? { startDir: result.startDir ?? null }
+      : {}),
+    ...((current.launchDirectory ?? result.launchDirectory) !== undefined
+      ? { launchDirectory: current.launchDirectory ?? result.launchDirectory }
+      : {}),
     ...((!cancelled && result.notStarted) || current.notStarted
       ? { notStarted: true as const }
       : {}),

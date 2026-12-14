@@ -1,4 +1,5 @@
 import { terminalImageViewerSupported } from '../../../terminal/launch/terminal-image-viewer-env'
+import { resolveAgentStartDirectory } from '../../../../agent-launch/agent-launch-start-directory'
 /** Use ordinary user-facing terminal/chat creation; worker factories add redrive, mailbox and background-tab behavior.
  * The executor selects surface and prompt delivery; this factory supplies the wire-shaped runtime calls. */
 
@@ -59,6 +60,7 @@ export function agentLaunchSurfaceFactory(
   return {
     createStructuredSession: async ({
       worktreeId,
+      startDir,
       agent,
       options,
       chatOptions,
@@ -116,6 +118,7 @@ export function agentLaunchSurfaceFactory(
           payloadFingerprint: ''
         },
         worktree: `id:${worktreeId}`,
+        ...(startDir ? { startDir } : {}),
         agent,
         person: callerTabPerson(context.callerScope),
         stampsActsFor: true,
@@ -156,6 +159,7 @@ export function agentLaunchSurfaceFactory(
     },
     createTerminalAgent: async ({
       worktreeId,
+      startDir,
       agent,
       startupPrompt,
       startupDraft,
@@ -182,6 +186,9 @@ export function agentLaunchSurfaceFactory(
         terminalSpawn.rethrow(new AgentLaunchTabClosedError())
       }
       const holder = await context.runtime.tabListHolderOf(`id:${worktreeId}`, context.callerScope)
+      const launchCwd = startDir
+        ? await resolveAgentStartDirectory(context.runtime, `id:${worktreeId}`, startDir)
+        : cwd
       const created = context.runtime.createTerminal(`id:${worktreeId}`, {
         ...(holder ? { holder } : {}),
         // An agent launch the caller asked for (CLI, window or paired client) is the user's act.
@@ -200,7 +207,8 @@ export function agentLaunchSurfaceFactory(
             }
           : {}),
         ...(agentArgs !== undefined ? { agentArgs } : {}),
-        ...(cwd ? { cwd } : {}),
+        ...(launchCwd ? { cwd: launchCwd } : {}),
+        ...(startDir ? { requireCwd: true } : {}),
         // The model the user picked outranks configured args here too, as it does on a chat.
         ...(launchPreferences ? { launchPreferences } : {}),
         // A live reserved pane would be attached, not launched into, so the runtime refuses it.

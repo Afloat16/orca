@@ -4,7 +4,7 @@ import { onceRunAllowsRetryRow } from '../../../shared/automation-once'
 import {
   AUTOMATION_RUN_CANCELLED_ERROR,
   isFinalAutomationRunStatus,
-  runStartFailureFlags,
+  runStartMetadata,
   type AutomationDispatchResult,
   type AutomationRun,
   type AutomationRunStarter,
@@ -246,7 +246,7 @@ export function updateAutomationRun(
     dispatchedAt:
       result.status === 'dispatched' ? (result.dispatchedAt ?? now) : current.dispatchedAt,
     ...(result.handledInTurn ? { handledInTurn: true as const } : {}),
-    ...runStartFailureFlags(result, current),
+    ...runStartMetadata(result, current),
     // Launch evidence is durable: the first recorded dispatch-start time survives later rewrites.
     ...((current.launchedAt ?? result.launchedAt) !== undefined
       ? { launchedAt: current.launchedAt ?? result.launchedAt }

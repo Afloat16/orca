@@ -90,6 +90,7 @@ export type RuntimePtyController = {
     cols: number
     rows: number
     cwd?: string
+    requireCwd?: boolean
     command?: string
     launchAgent?: TuiAgent
     trustWorktreeId?: string

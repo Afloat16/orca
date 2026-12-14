@@ -28,6 +28,7 @@ export type AutomationLaunch = {
   sessionKind?: 'terminal' | 'chat'
   chatSessionId?: string | null
   workspaceId: string
+  launchDirectory?: string
   workspaceDisplayName?: string | null
   terminalSessionId: string | null
   terminalPaneKey?: string | null

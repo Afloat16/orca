@@ -1,3 +1,4 @@
+import { WorkspaceStartDir } from '../agent-launch/workspace-start-dir-param'
 import * as z from 'zod'
 import { lazyZodSchema } from '../../schema/lazy-zod-schema'
 import { ChoicePatch, OptionKey } from '../agent-launch/agent-launch-settings-params'
@@ -119,6 +120,7 @@ export const AutomationCreate = lazyZodSchema(() =>
       once: AutomationOnceParam,
       repo: OptionalString,
       workspace: OptionalString,
+      startDir: WorkspaceStartDir.nullable().optional(),
       workspaceMode: AutomationWorkspaceMode,
       baseBranch: OptionalPlainString,
       setupDecision: SetupDecision,
@@ -157,6 +159,7 @@ export const AutomationUpdateFields = lazyZodSchema(() =>
       once: AutomationOnceParam,
       repo: OptionalString,
       workspace: OptionalString,
+      startDir: WorkspaceStartDir.nullable().optional(),
       workspaceMode: AutomationWorkspaceMode,
       // Why: update patches distinguish omitted from null so callers can clear a saved base branch.
       baseBranch: OptionalNullablePlainString,
