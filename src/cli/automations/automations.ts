@@ -48,10 +48,10 @@ import {
   getSourceContextFlag,
   getWorkspaceModeFlag
 } from './automation-handler-flags'
-import { getAutomationLaunchFields } from './automation-surface-flag'
+import { assertAutomationSurface, getAutomationLaunchFields } from './automation-surface-flag'
 import { getPrecheckFlag, readPrecheckFlags, resolvePrecheck } from './automation-precheck-flag'
 import { assertAutomationFieldsSupported } from './automation-host-support'
-import { assertAutomationSetupMode, getAutomationSetupFlag } from './automation-setup-flag'
+import { assertAutomationSetupMode } from './automation-setup-flag'
 import { getTimezoneFlags } from './automation-timezone-flag'
 import { AUTOMATION_RUN_CANCEL_HANDLERS } from './automation-run-cancel-cli'
 import {
@@ -129,8 +129,7 @@ export const AUTOMATION_HANDLERS: Record<string, CommandHandler> = {
     printAutomationResult(result, json, formatAutomationShow)
   },
   'automations create': async ({ flags, client, cwd, json }) => {
-    const setupDecision = getAutomationSetupFlag(flags)
-    const launchFields = getAutomationLaunchFields(flags)
+    const { setupDecision, ...launchFields } = getAutomationLaunchFields(flags)
     const on = getEventTriggersFlag(flags)
     const once = getOnceFlags(flags)
     const schedule = getCreateScheduleFlag(flags, on, once)
@@ -191,8 +190,7 @@ export const AUTOMATION_HANDLERS: Record<string, CommandHandler> = {
     await AUTOMATION_HANDLERS['automations create']({ ...context, flags })
   },
   'automations edit': async ({ flags, client, cwd, json }) => {
-    const setupDecision = getAutomationSetupFlag(flags)
-    const launchFields = getAutomationLaunchFields(flags)
+    const { setupDecision, ...launchFields } = getAutomationLaunchFields(flags)
     const target = await getExplicitTarget(flags, cwd, client)
     // `--trigger none` on edit leaves only the automation's events to start it.
     const schedule = getScheduleFlag(flags, { allowEventOnly: true })
@@ -225,16 +223,8 @@ export const AUTOMATION_HANDLERS: Record<string, CommandHandler> = {
       ...schedule
     } satisfies AutomationUpdateParams
     await assertAutomationFieldsSupported(client, updates)
-    const { owner: expectedOwner, automation: current } = await resolveAutomationMutationState(
-      client,
-      id
-    )
-    if (current.bot && launchFields.launchSetupPatch) {
-      throw new RuntimeClientError(
-        'invalid_argument',
-        '--surface applies only to provider automations; a bot always runs in Chat.'
-      )
-    }
+    const { owner, automation: current } = await resolveAutomationMutationState(client, id)
+    assertAutomationSurface(current, launchFields)
     const precheck = resolvePrecheck(precheckFlags, current.precheck)
     assertAutomationSetupMode(
       setupDecision,
@@ -250,7 +240,7 @@ export const AUTOMATION_HANDLERS: Record<string, CommandHandler> = {
     const destination = await resolveAutomationDestination(client, target)
     const result = await client.call<{ automation: Automation }>('automation.update', {
       id,
-      ...(expectedOwner ? { expectedOwner } : {}),
+      ...(owner ? { expectedOwner: owner } : {}),
       ...(destination ? { destination } : {}),
       // A setup choice that relies on the current mode must not land after a switch to existing.
       ...(setupDecision && !updates.workspaceMode ? { expectedWorkspaceMode: 'new_per_run' } : {}),
