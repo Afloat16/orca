@@ -254,6 +254,7 @@ export async function observeAutomationChatRun(
           commit &&
           hint.cursor?.epoch === currentCursor.epoch &&
           hint.cursor.sequence >= currentCursor.sequence
+        // Point reads can overtake the run snapshot; a matching turn commit must invalidate it.
         const linked =
           publication?.cards.some(
             (card) =>
@@ -266,11 +267,12 @@ export async function observeAutomationChatRun(
             return (
               (item.body.kind === 'message' && item.body.role === 'user') ||
               (turn &&
-                !turnItemId &&
                 !item.agentId &&
-                (providerItemId === null ||
-                  turn.userItemId === providerItemId ||
-                  turn.userItemId === agentJournalSubmissionKey(submissionId)))
+                (item.itemId === turnItemId ||
+                  (!turnItemId &&
+                    (providerItemId === null ||
+                      turn.userItemId === providerItemId ||
+                      turn.userItemId === agentJournalSubmissionKey(submissionId)))))
             )
           })
         const structural = source !== hint.source || hint.kind !== 'commit' || !contiguous || linked
