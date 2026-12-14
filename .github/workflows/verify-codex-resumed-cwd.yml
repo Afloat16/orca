@@ -1,0 +1,138 @@
+name: Verify resumed Codex cwd validation fixes
+on:
+  push:
+    branches: [validate/codex-resumed-cwd-59013-20261214-v2]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: ec118426afc9d5066c3c3b7f077a29adda2ae2be
+      SOURCE_PARENT: c966f3ffb61512ce1693bc2022f49f317fbc0b52
+      SOURCE_TREE: 3e1862ba4ee7538e13c0bfc26186b52929858c45
+      BASE_SHA: cacfbbac9b2128467aae18b143ab470ccb2f1022
+    steps:
+      - name: Checkout exact production source
+        uses: actions/checkout@v6
+        with:
+          ref: ec118426afc9d5066c3c3b7f077a29adda2ae2be
+          fetch-depth: 14
+          persist-credentials: false
+      - name: Verify immutable source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$SOURCE_PARENT"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git diff --exit-code
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Exercise resumed cwd parsing and real deletion controls
+        run: |
+          pnpm test src/main/ai-vault/scanners/codex/session-scanner-codex-cwd.test.ts src/main/workspaces/cleanup/chat-history/deleted-workspace-codex-history.test.ts --maxWorkers=2 | tee "$RUNNER_TEMP/codex-resumed-cwd-tests.log"
+      - name: Prove five parsing and cache-repair assertions on the original base
+        run: |
+          paths=(src/main/ai-vault/parse-cache/session-parse-cache-database.ts src/main/ai-vault/scanners/codex/session-scanner-codex-parser.ts src/main/ai-vault/scanners/codex/session-scanner-codex-record-fast-path.ts src/main/ai-vault/scanners/codex/session-scanner-codex-session-meta.ts)
+          trap 'git restore --source="$SOURCE_SHA" -- "${paths[@]}"' EXIT
+          git restore --source="$BASE_SHA" -- "${paths[@]}"
+          set +e
+          pnpm test src/main/ai-vault/scanners/codex/session-scanner-codex-cwd.test.ts --maxWorkers=2 --testNamePattern='reads resumed Codex cwd before another turn|updates cached Codex cwd from a large appended settings snapshot|uses an already parsed resumed cwd for project scope outside the recency window|repairs persisted Codex cwd rows while retaining provisional opening-record probes' --reporter=json --outputFile="$RUNNER_TEMP/codex-resumed-cwd-before.json" > "$RUNNER_TEMP/codex-resumed-cwd-before.log" 2>&1
+          regression_status=$?
+          set -e
+          git restore --source="$SOURCE_SHA" -- "${paths[@]}"
+          trap - EXIT
+          git diff --exit-code
+          test "$regression_status" -ne 0
+          node <<'JS'
+          const fs = require('node:fs')
+          const report = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/codex-resumed-cwd-before.json', 'utf8'))
+          const failures = report.testResults.flatMap(s => s.assertionResults).filter(t => t.status === 'failed')
+          if (report.numFailedTests !== 5 || report.numPassedTests !== 0 || failures.length !== 5 ||
+              (report.numRuntimeErrorTestSuites ?? 0) !== 0 ||
+              failures.some(t => !t.failureMessages.some(m => m.includes('AssertionError')))) {
+            throw new Error(JSON.stringify({failed: report.numFailedTests, passed: report.numPassedTests, tests: failures.map(t => ({name: t.fullName, errors: t.failureMessages}))}))
+          }
+          console.log('All five resumed-cwd parser/cache assertions fail on the original base; source restored.')
+          JS
+      - name: Run original required changed-code gate
+        if: runner.os == 'Linux'
+        run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=1 --timeout=20 | tee "$RUNNER_TEMP/codex-resumed-cwd-changed-gate.log"
+      - name: Execute the unmodified pre-commit hook
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name "Orca validation"
+          git config user.email "validation@example.invalid"
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: validate existing resumed Codex cwd head" | tee "$RUNNER_TEMP/codex-resumed-cwd-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Capture formatter diagnostics from a separate copy after failure
+        if: failure() && runner.os == 'Linux'
+        env:
+          CHANGED_FILES: '["src/main/ai-vault/parse-cache/session-parse-cache-database.ts","src/main/ai-vault/scanners/codex/session-scanner-codex-cwd.test.ts","src/main/ai-vault/scanners/codex/session-scanner-codex-parser.ts","src/main/ai-vault/scanners/codex/session-scanner-codex-record-fast-path.ts","src/main/ai-vault/scanners/codex/session-scanner-codex-session-meta.ts","src/main/workspaces/cleanup/chat-history/deleted-workspace-codex-history.test.ts"]'
+        run: |
+          node <<'JS'
+          const fs = require('node:fs')
+          const path = require('node:path')
+          const { execFileSync } = require('node:child_process')
+          const root = path.join(process.env.RUNNER_TEMP, 'codex-resumed-cwd-format-copy')
+          const originals = new Map()
+          const files = JSON.parse(process.env.CHANGED_FILES)
+          for (const file of files) {
+            const content = execFileSync('git', ['show', process.env.SOURCE_SHA + ':' + file], { encoding: 'utf8' })
+            originals.set(file, content)
+            fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
+            fs.writeFileSync(path.join(root, file), content)
+          }
+          execFileSync('pnpm', ['exec', 'oxfmt', '--write', '--config', '.oxfmtrc.json', ...files.map(file => path.join(root, file))], { stdio: 'inherit' })
+          const changes = files.flatMap(file => {
+            const content = fs.readFileSync(path.join(root, file), 'utf8')
+            return content === originals.get(file) ? [] : [{ path: file, content }]
+          })
+          const evidence = JSON.stringify({ source: process.env.SOURCE_SHA, changes })
+          fs.writeFileSync(path.join(process.env.RUNNER_TEMP, 'codex-resumed-cwd-format.json'), evidence)
+          console.log('FORMAT_REPAIR_JSON=' + evidence)
+          JS
+      - name: Verify unchanged production source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: codex-resumed-cwd-${{ runner.os }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/codex-resumed-cwd-*.log
+            ${{ runner.temp }}/codex-resumed-cwd-*.json
