@@ -45,6 +45,7 @@ const NOT_WITH_BOT_FLAGS = [
   'project-host-setup',
   'source-context',
   'workspace-mode',
+  'surface',
   'base-branch',
   'reuse-session',
   'fresh-session'

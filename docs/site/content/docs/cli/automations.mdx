@@ -41,6 +41,27 @@ When you omit both target flags, Orca resolves the enclosing worktree from the c
 
 When a scheduled run happens in an existing workspace on an Orca server, Orca types the automation's prompt into agents that read it after they start (Aider, Goose, Amp, and similar) once they are ready, instead of leaving them idle. Agents that take the prompt on the command line, such as Claude and Codex, receive it at launch.
 
+## Choose Chat or Terminal
+
+For provider automations, use `--surface chat` to run in Native Chat or `--surface terminal` to run the agent's CLI:
+
+```bash
+orca automations create \
+  --name "Chat triage" \
+  --trigger daily \
+  --prompt "Triage new issues and summarize blockers" \
+  --provider claude \
+  --surface chat \
+  --repo my-repo \
+  --disabled
+
+orca automations edit <automationId> --surface terminal
+```
+
+Omitting `--surface` on create keeps the existing Terminal default. Omitting it on edit preserves the saved surface and launch settings. `orca automations show` prints the saved surface. An explicit choice requires a host with automation surface support; update that host if the CLI reports `incompatible_runtime`.
+
+`--surface` applies to provider automations. Bot automations always run in Chat and use `--runs-in` to choose their conversation. `--extra-agent-args` applies to Terminal runs; do not combine nonempty arguments with `--surface chat`. Switching to Chat preserves previously saved terminal arguments for a later switch back. Add `--extra-agent-args=` to clear those arguments in the same edit.
+
 ## Precheck before a scheduled run
 
 Use `--precheck <command>` to run a shell command only before scheduled runs. Exit code `0` continues; any other exit, error, or timeout skips the run. Set the time limit with `--precheck-timeout <seconds>` (default `60`). Skips appear in Orca run history and `orca automations runs --id <automationId> --json` with status `skipped_precheck`.

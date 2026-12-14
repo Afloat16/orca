@@ -48,7 +48,7 @@ import {
   getSourceContextFlag,
   getWorkspaceModeFlag
 } from './automation-handler-flags'
-import { getExtraAgentArgsFlag } from './automation-extra-agent-args-flag'
+import { getAutomationLaunchFields } from './automation-surface-flag'
 import { getPrecheckFlag, readPrecheckFlags, resolvePrecheck } from './automation-precheck-flag'
 import { assertAutomationFieldsSupported } from './automation-host-support'
 import { assertAutomationSetupMode, getAutomationSetupFlag } from './automation-setup-flag'
@@ -130,6 +130,7 @@ export const AUTOMATION_HANDLERS: Record<string, CommandHandler> = {
   },
   'automations create': async ({ flags, client, cwd, json }) => {
     const setupDecision = getAutomationSetupFlag(flags)
+    const launchFields = getAutomationLaunchFields(flags)
     const on = getEventTriggersFlag(flags)
     const once = getOnceFlags(flags)
     const schedule = getCreateScheduleFlag(flags, on, once)
@@ -153,7 +154,7 @@ export const AUTOMATION_HANDLERS: Record<string, CommandHandler> = {
       prompt: getPromptFlag(flags),
       precheck: getPrecheckFlag(flags),
       agentId: getProviderFlag(flags),
-      extraAgentArgs: getExtraAgentArgsFlag(flags),
+      ...launchFields,
       ...(setupDecision !== undefined ? { setupDecision } : {}),
       ...(target.runContext ? { runContext: target.runContext } : {}),
       ...(sourceContext !== undefined ? { sourceContext } : {}),
@@ -191,6 +192,7 @@ export const AUTOMATION_HANDLERS: Record<string, CommandHandler> = {
   },
   'automations edit': async ({ flags, client, cwd, json }) => {
     const setupDecision = getAutomationSetupFlag(flags)
+    const launchFields = getAutomationLaunchFields(flags)
     const target = await getExplicitTarget(flags, cwd, client)
     // `--trigger none` on edit leaves only the automation's events to start it.
     const schedule = getScheduleFlag(flags, { allowEventOnly: true })
@@ -206,7 +208,7 @@ export const AUTOMATION_HANDLERS: Record<string, CommandHandler> = {
       name: getOptionalStringFlag(flags, 'name'),
       prompt: getOptionalPromptFlag(flags),
       agentId: getOptionalProviderFlag(flags),
-      extraAgentArgs: getExtraAgentArgsFlag(flags),
+      ...launchFields,
       ...(setupDecision !== undefined ? { setupDecision } : {}),
       ...(target.runContext ? { runContext: target.runContext } : {}),
       ...(sourceContext !== undefined ? { sourceContext } : {}),
@@ -227,6 +229,12 @@ export const AUTOMATION_HANDLERS: Record<string, CommandHandler> = {
       client,
       id
     )
+    if (current.bot && launchFields.launchSetupPatch) {
+      throw new RuntimeClientError(
+        'invalid_argument',
+        '--surface applies only to provider automations; a bot always runs in Chat.'
+      )
+    }
     const precheck = resolvePrecheck(precheckFlags, current.precheck)
     assertAutomationSetupMode(
       setupDecision,
