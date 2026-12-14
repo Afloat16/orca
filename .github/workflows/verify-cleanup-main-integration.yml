@@ -1,0 +1,151 @@
+name: Verify cleanup integration with current main
+on:
+  push:
+    branches: [validate/cleanup-main-integration-67050-20261214]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: e45f90646570e4356f1b3b96299734f470b79b47
+      SOURCE_PARENT: 8d1748149165a6b47fa055b376d4dff9f5fb15e3
+      SOURCE_TREE: 491fb73b1bb9cef699cda49543e8912e3f9f20cc
+      BASE_SHA: bf4fba203b9a68030be491f86ef06b3bb51c2b6c
+    steps:
+      - name: Checkout exact production source
+        uses: actions/checkout@v6
+        with:
+          ref: e45f90646570e4356f1b3b96299734f470b79b47
+          fetch-depth: 14
+          persist-credentials: false
+      - name: Verify immutable source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$SOURCE_PARENT"
+          test "$(git rev-parse HEAD^2)" = "$BASE_SHA"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git diff --exit-code
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Exercise real cleanup and terminal controls
+        run: |
+          pnpm test src/main/workspaces/cleanup/workspace-cleanup-gitea-review.test.ts src/main/workspaces/cleanup/workspace-cleanup-gitea-expiry.test.ts src/main/workspaces/cleanup/workspace-cleanup-gitea-backfill.test.ts src/main/workspaces/cleanup/workspace-cleanup-progress.test.ts src/shared/workspace-attachments/gitea-subpath-reference.test.ts src/main/workspaces/cleanup/workspace-cleanup-squash-merged-branch.test.ts src/main/workspaces/cleanup/workspace-cleanup-terminal-recheck.test.ts src/main/workspaces/cleanup/workspace-cleanup-bot-recheck-invariants.test.ts src/main/git/worktrees/removal/windows-worktree-authorization.test.ts src/main/git/worktrees/removal/worktree-branch-removal-real-git.test.ts --maxWorkers=2 | tee "$RUNNER_TEMP/cleanup-final-head-tests.log"
+      - name: Prove checkout-retention regressions and existing platform controls
+        run: |
+          paths=(src/main/git/worktrees/removal/worktree-removal.ts src/main/git/worktrees/removal/worktree-removal-preflight.ts src/main/git/worktrees/removal/windows-worktree-removal.ts)
+          trap 'git restore --source="$SOURCE_SHA" -- "${paths[@]}"' EXIT
+          git restore --source="0a4ecafdd3a5eed7ec19f9938d8f8dd44c399feb" -- "${paths[@]}"
+          set +e
+          pnpm test src/main/workspaces/cleanup/workspace-cleanup-gitea-expiry.test.ts src/main/workspaces/cleanup/workspace-cleanup-squash-merged-branch.test.ts src/main/git/worktrees/removal/worktree-branch-removal-real-git.test.ts --maxWorkers=2 --testNamePattern='retains the checkout when HEAD changes during the final terminal evidence read|preserves the checkout and branch if a new commit lands between recheck and removal|preserves the checkout and branch when a new local commit landed after the verified PR head' --reporter=json --outputFile="$RUNNER_TEMP/cleanup-final-head-before.json" > "$RUNNER_TEMP/cleanup-final-head-before.log" 2>&1
+          regression_status=$?
+          set -e
+          git restore --source="$SOURCE_SHA" -- "${paths[@]}"
+          trap - EXIT
+          git diff --exit-code
+          test "$regression_status" -ne 0
+          node <<'JS'
+          const fs = require('node:fs')
+          const report = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/cleanup-final-head-before.json', 'utf8'))
+          const assertions = report.testResults.flatMap(s => s.assertionResults)
+          const failures = assertions.filter(t => t.status === 'failed')
+          const windows = process.platform === 'win32'
+          const names = [
+            'retains the checkout when HEAD changes during the final terminal evidence read',
+            'preserves the checkout and branch if a new commit lands between recheck and removal',
+            'preserves the checkout and branch when a new local commit landed after the verified PR head'
+          ]
+          const expected = names.map((name, index) => ({name, status: windows && index === 0 ? 'passed' : 'failed'}))
+          if (report.numFailedTests !== (windows ? 2 : 3) || report.numPassedTests !== (windows ? 1 : 0) ||
+              failures.length !== (windows ? 2 : 3) || (report.numRuntimeErrorTestSuites ?? 0) !== 0 ||
+              expected.some(({name, status}) => !assertions.some(t => t.fullName.includes(name) && t.status === status)) ||
+              failures.some(t => !t.failureMessages.some(m =>
+                t.fullName.includes(names[2])
+                  ? m.includes('promise resolved') && m.includes('instead of rejecting')
+                  : m.includes('AssertionError')))) {
+            throw new Error(JSON.stringify({failed: report.numFailedTests, passed: report.numPassedTests, tests: assertions.filter(t => t.status !== 'skipped').map(t => ({name: t.fullName, status: t.status, errors: t.failureMessages}))}))
+          }
+          console.log('Expected retention regressions reproduced: ' + failures.length + ' failures; native Windows existing protection control retained when applicable. Integrated source restored.')
+          JS
+      - name: Run original required changed-code gate
+        if: runner.os == 'Linux'
+        run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=1 --timeout=20 | tee "$RUNNER_TEMP/cleanup-final-head-changed-gate.log"
+      - name: Execute the unmodified pre-commit hook
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name "Orca validation"
+          git config user.email "validation@example.invalid"
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: validate cleanup integration with current main" | tee "$RUNNER_TEMP/cleanup-final-head-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Capture formatter diagnostics from a separate copy after failure
+        if: failure() && runner.os == 'Linux'
+        env:
+          CHANGED_FILES: '["src/main/git/worktrees/removal/windows-worktree-removal.ts","src/main/git/worktrees/removal/worktree-removal-preflight.ts","src/main/git/worktrees/removal/worktree-removal.ts","src/main/git/worktrees/worktree-operation-options.ts","src/main/workspaces/cleanup/workspace-cleanup-gitea-expiry.test.ts","src/main/workspaces/cleanup/workspace-cleanup-squash-merged-branch.test.ts","src/main/workspaces/cleanup/workspace-cleanup-removal-scenario.test-fixture.ts","src/main/git/worktrees/removal/windows-worktree-authorization.test.ts","src/main/git/worktrees/removal/worktree-branch-removal-real-git.test.ts"]'
+        run: |
+          node <<'JS'
+          const fs = require('node:fs')
+          const path = require('node:path')
+          const { execFileSync } = require('node:child_process')
+          const root = path.join(process.env.RUNNER_TEMP, 'cleanup-final-head-format-copy')
+          const originals = new Map()
+          const files = JSON.parse(process.env.CHANGED_FILES)
+          for (const file of files) {
+            const content = execFileSync('git', ['show', process.env.SOURCE_SHA + ':' + file], { encoding: 'utf8' })
+            originals.set(file, content)
+            fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
+            fs.writeFileSync(path.join(root, file), content)
+          }
+          execFileSync('pnpm', ['exec', 'oxfmt', '--write', '--config', '.oxfmtrc.json', ...files.map(file => path.join(root, file))], { stdio: 'inherit' })
+          const changes = files.flatMap(file => {
+            const content = fs.readFileSync(path.join(root, file), 'utf8')
+            return content === originals.get(file) ? [] : [{ path: file, content }]
+          })
+          const evidence = JSON.stringify({ source: process.env.SOURCE_SHA, changes })
+          fs.writeFileSync(path.join(process.env.RUNNER_TEMP, 'cleanup-final-head-format.json'), evidence)
+          console.log('FORMAT_REPAIR_JSON=' + evidence)
+          JS
+      - name: Verify unchanged production source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cleanup-final-head-${{ runner.os }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/cleanup-final-head-*.log
+            ${{ runner.temp }}/cleanup-final-head-*.json
