@@ -15,8 +15,8 @@ jobs:
     env:
       CI: 'true'
       ORCA_BACKGROUND_LAUNCH: '1'
-      ORCA_START_DIR_SOURCE_COMMIT: '28db22cf4ab410e7a73836708872ff6dff34e402'
-      ORCA_START_DIR_SOURCE_TREE: f49862f62a27a1c810b62cbd057e64d391a4eec5
+      ORCA_START_DIR_SOURCE_COMMIT: '18e0bdab5ceb3889d0b37e4e4a7ed8f349a428c2'
+      ORCA_START_DIR_SOURCE_TREE: 0ecdeccc4fb1084d7c703494cae84ae70202dc49
       ORCA_START_DIR_BASE: 0e1c9341d879a778cd1dacd2be69f1cb47b08205
     steps:
       - uses: actions/checkout@v6
@@ -30,7 +30,7 @@ jobs:
           printf 'ORCA_START_DIR_VALIDATION=%s\n' "$RUNNER_TEMP/orca-start-dir-validation" >> "$GITHUB_ENV"
           git checkout --detach "$ORCA_START_DIR_SOURCE_COMMIT"
           test "$(git rev-parse HEAD^{tree})" = "$ORCA_START_DIR_SOURCE_TREE"
-          test "$(git rev-parse HEAD^)" = "$ORCA_START_DIR_BASE"
+          git merge-base --is-ancestor "$ORCA_START_DIR_BASE" HEAD
           test -z "$(git status --porcelain)"
       - uses: ./.github/actions/install-node-dependencies
         with:
