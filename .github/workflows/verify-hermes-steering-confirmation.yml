@@ -1,0 +1,266 @@
+name: Verify Hermes resting steering confirmation
+on:
+  push:
+    branches: [validate/hermes-steering-confirmation-67846-20261214]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: 95755a5d3bf03019f94d46dd021d7bb7b2841c61
+      SOURCE_TREE: a721e4b28f408b323c3dd37c092f3541d2f83f36
+      SOURCE_PARENT: 257cc7b8ee1b6494eb08aa49e042cc5fd62290a7
+      BASE_SHA: 257cc7b8ee1b6494eb08aa49e042cc5fd62290a7
+    steps:
+      - name: Checkout exact production source
+        uses: actions/checkout@v6
+        with:
+          ref: 95755a5d3bf03019f94d46dd021d7bb7b2841c61
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify immutable source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$SOURCE_PARENT"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Write capability replay harness outside source
+        run: |
+          cat > "$RUNNER_TEMP/hermes-steering-proof.mts" <<'PROOF'
+          import assert from 'node:assert/strict'
+          import { mkdtemp, rm } from 'node:fs/promises'
+          import { tmpdir } from 'node:os'
+          import { join } from 'node:path'
+          import { pathToFileURL } from 'node:url'
+          
+          const root = process.cwd()
+          const source = async (file: string) => {
+            console.log('IMPORT', file)
+            const result = await import(pathToFileURL(join(root, file)).href)
+            console.log('READY', file)
+            return result
+          }
+          const temp = await mkdtemp(join(tmpdir(), 'orca-hermes-capability-proof-'))
+          const { setAppEnvironment } = await source('src/shared/app-lifecycle/app-environment.ts')
+          setAppEnvironment({
+            getPath: () => temp, getAppPath: () => root, getVersion: () => '0.0.0-test',
+            isPackaged: () => false, onWillQuit: () => {}, exit: () => {}, getAppMetrics: () => []
+          })
+          const { HERMES_LAUNCH_SPEC } = await source('src/main/hermes/hermes-acp-launch-spec.ts')
+          const { ANTIGRAVITY_LAUNCH_SPEC } = await source('src/main/antigravity/antigravity-acp-launch-spec.ts')
+          const { OMP_ACP_DIALECT } = await source('src/main/acp/acp-dialects/omp-dialect.ts')
+          const { CLAUDE_STRUCTURED_AGENT } = await source('src/main/claude/structured/claude-structured-agent-definition.ts')
+          const { CODEX_STRUCTURED_AGENT } = await source('src/main/codex/structured/launch/codex-structured-agent-definition.ts')
+          const { acpStructuredAgentDefinition } = await source('src/main/acp/session/acp-structured-agent-definitions.ts')
+          const { readStructuredAgentSessionOptions } = await source('src/main/native-chat/agent-session-wire/options/structured-agent-session-options-read.ts')
+          const { readAcpLiveOptions } = await source('src/main/acp/options/acp-live-options.ts')
+          const { AcpStructuredOptions } = await source('src/main/acp/options/acp-structured-options.ts')
+          const {
+            hostTestRestingOptionsRecord, hostTestRestingOptionsJournal,
+            hostTestOptionsReadStore, hostTestCatalogReadOperation
+          } = await source('src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-host-test-data.test-fixture.ts')
+          const { acquireScriptedAcpRun, removeScriptedAcpRunFolders } = await source('src/main/acp/session/testing/acp-scripted-run.test-fixture.ts')
+          const { tick } = await source('src/main/acp/process/testing/acp-scripted-agent.test-support.ts')
+          
+          function hostFor(definition: any) {
+            const record = { ...hostTestRestingOptionsRecord(), provider: definition.agent }
+            let live: any = null
+            let phase: 'rest' | 'starting' | 'ready' = 'rest'
+            return {
+              live: (value: any) => { live = value },
+              phase: (value: 'rest' | 'starting' | 'ready') => { phase = value },
+              read: async () => {
+                const journal = hostTestRestingOptionsJournal()
+                journal.reads.cursor = async () => ({ epoch: 0, sequence: 0 })
+                journal.reads.usageLimitCut = async () => null
+                const conversation = {
+                  child: phase === 'rest' ? null : { fence: 2, phase },
+                  params: { provider: record.provider }, journal
+                }
+                const context = {
+                  deps: {
+                    adapter: { readOptions: async () => live },
+                    agents: { definition: () => definition, capabilities: () => definition.capabilities },
+                    store: hostTestOptionsReadStore(() => record),
+                    modelCatalog: {
+                      captureRead: hostTestCatalogReadOperation,
+                      read: async (params: any) => {
+                        assert.equal(params.savedOnly, true)
+                        return { origin: 'probe', fetchedAt: 1, models: [] }
+                      }
+                    }
+                  },
+                  serialize: (_sessionId: string, task: () => Promise<unknown>) => task(),
+                  openConversation: async () => conversation,
+                  conversation: async () => conversation
+                }
+                return readStructuredAgentSessionOptions(context, record.sessionId, { readsWithoutModel: true })
+              }
+            }
+          }
+          
+          const results: Array<{name: string, expected: unknown, actual: unknown, passed: boolean}> = []
+          function check(name: string, actual: unknown, expected: unknown) {
+            const passed = Object.is(actual, expected)
+            results.push({name, expected, actual, passed})
+            console.log(JSON.stringify(results.at(-1)))
+          }
+          const def = acpStructuredAgentDefinition(HERMES_LAUNCH_SPEC)
+          const host = hostFor(def)
+          try {
+            check('host capability ceiling retains supported inject', def.capabilities.steering, 'inject')
+            check('resting Hermes before any child', (await host.read()).steering, 'queue')
+            host.phase('starting')
+            host.live({models: [], current: {}, steering: 'inject'})
+            check('starting child ignores stale live answer', (await host.read()).steering, 'queue')
+          
+            const { session, agent } = await acquireScriptedAcpRun({toolFree: false, spec: HERMES_LAUNCH_SPEC})
+            host.phase('ready')
+            host.live(await readAcpLiveOptions(session))
+            check('ready Hermes before commands notification', (await host.read()).steering, 'queue')
+          
+            const advertise = async (commands: Array<{name: string, description: string}>) => {
+              agent.notify('session/update', {
+                sessionId: 'agent-1',
+                update: { sessionUpdate: 'available_commands_update', availableCommands: commands }
+              })
+              await tick()
+              host.live(await readAcpLiveOptions(session))
+            }
+            await advertise([{name: 'steer', description: 'Guide'}])
+            check('real ACP update advertises steer', (await host.read()).steering, 'inject')
+            await advertise([])
+            check('empty ACP update withdraws steer', (await host.read()).steering, 'queue')
+            await advertise([{name: 'help', description: 'Help'}])
+            check('unrelated commands do not grant steer', (await host.read()).steering, 'queue')
+            await advertise([{name: 'steer', description: 'Guide'}])
+            check('steer can be readvertised', (await host.read()).steering, 'inject')
+            host.phase('starting')
+            check('replacement child ignores previous inject', (await host.read()).steering, 'queue')
+            const replacement = new AcpStructuredOptions(HERMES_LAUNCH_SPEC.dialect)
+            host.phase('ready')
+            host.live(await readAcpLiveOptions({...session, options: replacement}))
+            check('fresh replacement child has no stale commands', (await host.read()).steering, 'queue')
+            host.phase('rest')
+            check('closed child forgets its former live advertisement', (await host.read()).steering, 'queue')
+          
+            for (const [name, definition, expected] of [
+              ['Claude', CLAUDE_STRUCTURED_AGENT, 'inject'],
+              ['Codex', CODEX_STRUCTURED_AGENT, 'inject'],
+              ['Antigravity', acpStructuredAgentDefinition(ANTIGRAVITY_LAUNCH_SPEC), 'inject'],
+              ['OMP', acpStructuredAgentDefinition({...ANTIGRAVITY_LAUNCH_SPEC, agent: 'omp', dialect: OMP_ACP_DIALECT}), 'inject'],
+              ['queue-only ACP', acpStructuredAgentDefinition({...HERMES_LAUNCH_SPEC, dialect: {}}), 'queue'],
+              ['command plus session steering', acpStructuredAgentDefinition({...HERMES_LAUNCH_SPEC, dialect: {...OMP_ACP_DIALECT, steerCommand: true}}), 'inject']
+            ] as const) {
+              const control = hostFor(definition)
+              check(name + ' resting behavior', (await control.read()).steering, expected)
+              control.phase('ready')
+              control.live({models: [], current: {}, steering: 'queue'})
+              check(name + ' live queue still narrows capability', (await control.read()).steering, 'queue')
+              control.live({models: [], current: {}, steering: 'inject'})
+              check(name + ' live inject cannot exceed ceiling', (await control.read()).steering, expected)
+            }
+          } finally {
+            await removeScriptedAcpRunFolders()
+            await rm(temp, { recursive: true, force: true })
+          }
+          console.log(JSON.stringify({passed: results.filter(x=>x.passed).length, failed: results.filter(x=>!x.passed).length}))
+          if (results.some(x=>!x.passed)) process.exitCode = 1
+          PROOF
+      - name: Replay production host options and scripted ACP command updates
+        run: node --import tsx "$RUNNER_TEMP/hermes-steering-proof.mts" | tee "$RUNNER_TEMP/hermes-steering-after.log"
+      - name: Prove four host reports fail on the original source
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          paths=(src/main/acp/session/acp-structured-agent-definitions.ts src/main/native-chat/agent-session-wire/options/structured-agent-session-option-models.ts src/main/native-chat/agent-session-wire/options/structured-agent-session-resting-options.ts src/main/native-chat/agent-session-wire/providers/structured-agent-definition.ts)
+          trap 'git restore --source="$SOURCE_SHA" -- "${paths[@]}"' EXIT
+          git restore --source="$BASE_SHA" -- "${paths[@]}"
+          set +e
+          node --import tsx "$RUNNER_TEMP/hermes-steering-proof.mts" > "$RUNNER_TEMP/hermes-steering-before.log" 2>&1
+          baseline_status=$?
+          set -e
+          cat "$RUNNER_TEMP/hermes-steering-before.log"
+          test "$baseline_status" -eq 1
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          rows = [json.loads(line) for line in Path(os.environ["RUNNER_TEMP"], "hermes-steering-before.log").read_text().splitlines() if line.startswith("{")]
+          assert rows[-1] == {"passed": 25, "failed": 4}, rows[-1]
+          failures = [row for row in rows[:-1] if not row["passed"]]
+          assert {row["name"] for row in failures} == {
+              "resting Hermes before any child",
+              "starting child ignores stale live answer",
+              "replacement child ignores previous inject",
+              "closed child forgets its former live advertisement",
+          }, failures
+          assert all(row["expected"] == "queue" and row["actual"] == "inject" for row in failures)
+          PY
+          git restore --source="$SOURCE_SHA" -- "${paths[@]}"
+          git diff --exit-code
+      - name: Run original Node typecheck
+        if: runner.os == 'Linux'
+        run: pnpm tc:node | tee "$RUNNER_TEMP/hermes-steering-typecheck.log"
+      - name: Run original complete changed-check gate
+        if: runner.os == 'Linux'
+        run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=1 --timeout=20 | tee "$RUNNER_TEMP/hermes-steering-changed-gate.log"
+      - name: Exercise the unmodified normal commit hook
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name "Orca validation"
+          git config user.email "validation@example.invalid"
+          git reset --soft "$BASE_SHA"
+          GIT_TRACE2_EVENT="$RUNNER_TEMP/hermes-steering-hook-trace.jsonl" git commit -m "ci: validate Hermes resting steering confirmation" | tee "$RUNNER_TEMP/hermes-steering-hook.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Verify unchanged production source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: hermes-steering-confirmation-${{ runner.os }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/hermes-steering-after.log
+            ${{ runner.temp }}/hermes-steering-before.log
+            ${{ runner.temp }}/hermes-steering-typecheck.log
+            ${{ runner.temp }}/hermes-steering-changed-gate.log
+            ${{ runner.temp }}/hermes-steering-hook.log
+            ${{ runner.temp }}/hermes-steering-hook-trace.jsonl
