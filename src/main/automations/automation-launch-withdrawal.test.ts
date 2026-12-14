@@ -228,7 +228,7 @@ describe('a launch step that timed out is withdrawn', () => {
     }
     const opened = hold({
       readOnly: false,
-      selectWritableRecord: () => ({ kind: 'writable' }),
+      selectWritableRecord: () => ({ kind: 'writable', record: {} }),
       isSessionUnreadable: () => false,
       getConversation: () => ({
         provider: 'claude',
@@ -659,7 +659,7 @@ describe('a launch step that timed out is withdrawn', () => {
     const runtime = {
       openAgentSessionRecordStore: async () => ({
         readOnly: false,
-        selectWritableRecord: () => ({ kind: 'writable' }),
+        selectWritableRecord: () => ({ kind: 'writable', record: {} }),
         isSessionUnreadable: () => false,
         getConversation: () => ({
           provider: 'claude',

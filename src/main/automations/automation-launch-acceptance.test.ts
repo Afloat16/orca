@@ -104,7 +104,7 @@ async function reusedChatService() {
   const runtime = {
     openAgentSessionRecordStore: async () => ({
       readOnly: false,
-      selectWritableRecord: () => ({ kind: 'writable' }),
+      selectWritableRecord: () => ({ kind: 'writable', record: {} }),
       isSessionUnreadable: () => false,
       getConversation: () => ({
         provider: 'claude',
