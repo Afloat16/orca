@@ -1,0 +1,77 @@
+name: Reproduce Gitea cleanup installation identity boundaries
+on:
+  push:
+    branches: [validate/gitea-identity-proof-67050-20261214]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  reproduce:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: 3dec537183e16c3d2592a5527ffd4664d35b50ea
+      SOURCE_TREE: ee274a0937f7e918ac244b0d5fc2f5cf888b2970
+      ORIGINAL_SOURCE: fbcac2b44951b80af574a92d7b4e84e0b35ade0d
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 3dec537183e16c3d2592a5527ffd4664d35b50ea
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Verify original production implementation
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$ORIGINAL_SOURCE"
+          git diff --exit-code "$ORIGINAL_SOURCE" "$SOURCE_SHA" -- src/shared/workspace-attachments/workspace-reference-identity.ts src/main/ipc/workspace-cleanup/workspace-cleanup-hosted-review.ts
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Verify exact expected current-source failures
+        run: |
+          set +e
+          pnpm test src/shared/workspace-attachments/gitea-subpath-reference.test.ts src/main/workspaces/cleanup/workspace-cleanup-gitea-identity.test.ts --maxWorkers=2 --reporter=json --outputFile="$RUNNER_TEMP/gitea-identity-original.json" > "$RUNNER_TEMP/gitea-identity-original.log" 2>&1
+          probe_status=$?
+          set -e
+          cat "$RUNNER_TEMP/gitea-identity-original.log"
+          test "$probe_status" -ne 0
+          node <<'JS'
+          const fs = require('node:fs')
+          const report = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/gitea-identity-original.json', 'utf8'))
+          const assertions = report.testResults.flatMap(s => s.assertionResults)
+          const failures = assertions.filter(t => t.status === 'failed')
+          const paths = failures.filter(t => t.fullName.includes('linked review crosses '))
+          const key = failures.find(t => t.fullName.includes('keeps Gitea installation-prefix case'))
+          if (report.numFailedTests !== 3 || report.numPassedTests !== 1 || failures.length !== 3 ||
+              (report.numRuntimeErrorTestSuites ?? 0) !== 0 || paths.length !== 2 ||
+              !paths.every(t => t.failureMessages.some(m => m.includes('open-pr') && m.includes('AssertionError'))) ||
+              !key?.failureMessages.some(m => m.includes('expected true to be false'))) {
+            throw new Error(JSON.stringify({failed: report.numFailedTests, passed: report.numPassedTests, failures}))
+          }
+          console.log('Original production source reproduces the path-case identity mismatch and both cleanup boundary failures; the existing reference-route control passes.')
+          JS
+      - name: Verify unchanged source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload diagnostic receipt
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gitea-identity-original
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/gitea-identity-original.json
+            ${{ runner.temp }}/gitea-identity-original.log
