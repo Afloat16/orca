@@ -53,6 +53,9 @@ export function acpStructuredAgentDefinition(spec: AcpLaunchSpec): StructuredAge
     ...(hostBackend && { runsHostProgram: (home) => hostBackend.pins(home) }),
     ...(hostBackend?.ownLogin && { usesOwnLogin: hostBackend.ownLogin }),
     restingOptions: {
+      ...(spec.dialect.steerCommand && !spec.dialect.sessionSteering && !spec.dialect.promptSteers
+        ? { steering: 'queue' as const }
+        : {}),
       acceptsKey: (key) =>
         isAcpStructuredOptionKey(key) ||
         (spec.dialect.fastConfigId !== undefined && key === 'fastMode') ||

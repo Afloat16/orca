@@ -30,6 +30,8 @@ export type StructuredAgentDefinition = AgentSessionStoredAgent & {
   /** Chats pinned to `home` run on the host program's own login. */
   usesOwnLogin?: (home: AgentSessionAccountHome) => boolean
   restingOptions: {
+    /** Narrow the declared capability until a running process confirms support. */
+    steering?: AgentSessionCapabilities['steering']
     acceptsKey: (key: string) => boolean
     /** Null means no fallback catalog. */
     fallbackModels: () => AgentSessionModelOption[] | null
