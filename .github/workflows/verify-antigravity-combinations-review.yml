@@ -19,17 +19,18 @@ jobs:
         os: [ubuntu-24.04, windows-2025]
     env:
       ORCA_BACKGROUND_LAUNCH: '1'
-      SOURCE_SHA: 684b0fa39f9e7ea2252be01fb5eaaa0432a5ceca
-      SOURCE_PARENT: 828535a987d8c0008e9c49758b3a7a57bad79723
+      SOURCE_SHA: eab1582b78a4b2bed58f2f554c94fd15bad03296
+      SOURCE_PARENT: 684b0fa39f9e7ea2252be01fb5eaaa0432a5ceca
+      NATIVE_RETENTION_BEFORE_SHA: 828535a987d8c0008e9c49758b3a7a57bad79723
       PREVIOUS_ALIGNMENT_SHA: b8569920965c7c7aa1aaa0c1af6167768af44758
-      SOURCE_TREE: 5d5cf64c74fd8c7606b69a6d86397f550b5f5dba
+      SOURCE_TREE: 5abb1730fdd7906789ee65ee89176f3392e2955c
       BASE_SHA: 411fb501e9db17d25bebe339d28f9e47b4318572
     steps:
       - name: Checkout exact production source
         uses: actions/checkout@v6
         with:
-          ref: 684b0fa39f9e7ea2252be01fb5eaaa0432a5ceca
-          fetch-depth: 5
+          ref: eab1582b78a4b2bed58f2f554c94fd15bad03296
+          fetch-depth: 6
           persist-credentials: false
       - name: Verify immutable source
         run: |
@@ -79,7 +80,7 @@ jobs:
           git diff --exit-code
           alignment=src/main/antigravity/antigravity-transcript-attempt-alignment.ts
           trap 'git restore --source="$SOURCE_SHA" -- "$alignment"' EXIT
-          git restore --source="$SOURCE_PARENT" -- "$alignment"
+          git restore --source="$NATIVE_RETENTION_BEFORE_SHA" -- "$alignment"
           set +e
           node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts src/main/antigravity/antigravity-transcript-reconcile-native-preservation.test.ts --maxWorkers=2 > "$RUNNER_TEMP/antigravity-native-preservation-before.log" 2>&1
           regression_status=$?
@@ -135,5 +136,6 @@ jobs:
             ${{ runner.temp }}/antigravity-combinations-review-pre-commit.log
             ${{ runner.temp }}/antigravity-combinations-review-before.log
             ${{ runner.temp }}/antigravity-native-preservation-before.log
+
 
 
