@@ -1,0 +1,63 @@
+name: Capture calendar unknown availability CLI output
+
+on:
+  push:
+    branches: [validation/calendar-unknown-availability-visual-20261214]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CI: 'true'
+      ORCA_BACKGROUND_LAUNCH: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Preserve fixture and checkout immutable calendar source
+        shell: bash
+        run: |
+          cp -R .orca-calendar-validation "$RUNNER_TEMP/orca-calendar-validation"
+          printf 'ORCA_CALENDAR_REPLAY_ROOT=%s\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          printf 'ORCA_CALENDAR_VALIDATION=%s\n' "$RUNNER_TEMP/orca-calendar-validation" >> "$GITHUB_ENV"
+          git checkout --detach 63fa62caa6e042014969f433e195b702142804fb
+          test "$(git rev-parse HEAD^{tree})" = 914440a46f7f04fcb2a35214aa6c103c7456c36c
+          git fetch https://github.com/stablyai/orca.git 0e1c9341d879a778cd1dacd2be69f1cb47b08205 --depth=1
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          node-version: '24'
+          native-runtime: none
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+      - name: Build actual production CLI output and terminal fixture
+        run: node "$ORCA_CALENDAR_VALIDATION/calendar-visual/build.mjs"
+      - name: Prepare isolated Electron display
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb libgtk-3-0 libnss3 libasound2t64 libgbm1 libxss1 libatk-bridge2.0-0
+          node config/scripts/electron-installation/platform-layout/install-electron-package-binary.mjs
+          electron_sandbox="$(node -p "require('node:path').join(require('node:path').dirname(require('electron')), 'chrome-sandbox')")"
+          sudo chown root:root "$electron_sandbox"
+          sudo chmod 4755 "$electron_sandbox"
+      - name: Capture before and after CLI output
+        run: xvfb-run --auto-servernum --server-args='-screen 0 1280x800x24' node "$ORCA_CALENDAR_VALIDATION/calendar-visual/capture.mjs"
+      - name: Verify production source remains unchanged
+        run: |
+          test "$(git rev-parse HEAD)" = 63fa62caa6e042014969f433e195b702142804fb
+          test "$(git rev-parse HEAD^{tree})" = 914440a46f7f04fcb2a35214aa6c103c7456c36c
+          git diff --exit-code
+          git diff --cached --exit-code
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: calendar-unknown-availability-visual
+          path: |
+            ${{ runner.temp }}/orca-calendar-validation/calendar-visual/built/report.json
+            ${{ runner.temp }}/orca-calendar-validation/calendar-visual/built/*/output.txt
+            ${{ runner.temp }}/orca-calendar-validation/calendar-visual/evidence
