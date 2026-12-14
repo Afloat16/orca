@@ -43,7 +43,9 @@ it('settles a committed turn when a later point read overtakes the running snaps
     payloadFingerprint: '',
     dispatchState: 'accepted' as const,
     providerItemId: 'provider-user-1',
-    reason: null
+    reason: null,
+    submittedAt: now,
+    resolvedAt: now
   }
   const runningTurn: AgentJournalRenderItem = {
     itemId: 'turn-1',
@@ -137,8 +139,15 @@ it('settles a committed turn when a later point read overtakes the running snaps
       journal,
       source,
       cursor: snapshot.cursor,
-      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: publication contains the one changed turn; no other commit fields are read.
-      commit: { publication: { items: [completedTurn], cards: [] } } as JournalPublication['commit']
+      commit: {
+        cursor: snapshot.cursor,
+        inputChanged: false,
+        keys: [],
+        items: [{ itemId: 'turn-1', deleted: false, revision: 2, sequence: 1, sequenceIndex: 0 }],
+        inputKeys: [],
+        effects: [],
+        publication: { items: [completedTurn], cards: [], receipts: [] }
+      }
     })
     releaseTurn.resolve()
     await setImmediate()
