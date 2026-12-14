@@ -11,12 +11,14 @@ const sources = [
   'src/shared/rpc-contract/automations/automation-params.ts',
   'src/main/ipc/pty/host-env/spawn-startup-target.ts',
   'src/main/persistence/scheduling-automations/automation-run-operations.ts',
-  'src/shared/automations/history/automation-run.ts'
+  'src/shared/automations/history/automation-run.ts',
+  'src/main/automations/observation/runtime-chat-run-observer.ts'
 ]
 const tests = [
   'src/shared/rpc-contract/automations/automation-start-dir.test.ts',
   'src/main/ipc/pty/host-env/spawn-required-cwd.test.ts',
-  'src/main/persistence/scheduling-automations/automation-run-operations.test.ts'
+  'src/main/persistence/scheduling-automations/automation-run-operations.test.ts',
+  'src/main/automations/observation/runtime-chat-run-observer-race.test.ts'
 ]
 const fixed = new Map(sources.map((path) => [path, readFileSync(join(root, path))]))
 const report = join(output, 'baseline-unit.json')
@@ -33,17 +35,18 @@ try {
   assert.equal(result.status, 1, 'Baseline must fail the new invariants, not fail to execute')
   const parsed = JSON.parse(readFileSync(report, 'utf8'))
   const failures = parsed.testResults.flatMap((file) => file.assertionResults).filter((test) => test.status === 'failed')
-  assert.equal(failures.length, 3)
+  assert.equal(failures.length, 4)
   for (const title of [
     'keeps a portable workspace-relative start folder through create and edit',
     'keeps a required start folder after it disappears so the provider refuses it',
-    'pins the dispatch start folder across later run updates'
+    'pins the dispatch start folder across later run updates',
+    'settles a committed turn when a later point read overtakes the running snapshot'
   ]) {
     const failure = failures.find((test) => test.title === title)
     assert.ok(failure, title)
     assert.match(failure.failureMessages.join('\n'), /AssertionError: expected/)
   }
-  console.log('Baseline failed all three new directory invariants at their expected assertions.')
+  console.log('Baseline failed the three directory invariants and the completion race invariant at their expected assertions.')
 } finally {
   for (const [path, content] of fixed) writeFileSync(join(root, path), content)
 }
