@@ -1,0 +1,162 @@
+name: Verify conservative Antigravity retry retention
+on:
+  push:
+    branches: [validate/antigravity-retention-conflict-67071-20261214]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: cb2fed6847ac682a0a092db4adbe3242db9c0288
+      SOURCE_PARENT: eab1582b78a4b2bed58f2f554c94fd15bad03296
+      NATIVE_RETENTION_BEFORE_SHA: 828535a987d8c0008e9c49758b3a7a57bad79723
+      PREVIOUS_ALIGNMENT_SHA: b8569920965c7c7aa1aaa0c1af6167768af44758
+      SOURCE_TREE: af3e1773a2f7719aea9145ac5a000210c4d9cf13
+      BASE_SHA: 411fb501e9db17d25bebe339d28f9e47b4318572
+    steps:
+      - name: Checkout exact production source
+        uses: actions/checkout@v6
+        with:
+          ref: cb2fed6847ac682a0a092db4adbe3242db9c0288
+          fetch-depth: 8
+          persist-credentials: false
+      - name: Verify immutable source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$SOURCE_PARENT"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git diff --exit-code
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Exercise real journal reopen and genuine rewind
+        run: pnpm test src/main/antigravity/antigravity-transcript-reconcile-native-preservation.test.ts src/main/antigravity/antigravity-transcript-reconcile-failed-retry.test.ts src/main/antigravity/antigravity-transcript-reconcile-attempt-budget.test.ts src/main/antigravity/antigravity-transcript-reconcile.test.ts src/main/antigravity/antigravity-transcript-reconcile-safety.test.ts src/main/antigravity/antigravity-transcript-reconcile-unsettled-tail.test.ts src/main/antigravity/antigravity-transcript-reconcile-steer-group.test.ts src/main/antigravity/antigravity-transcript-reconcile-context-blocks.test.ts --maxWorkers=2 | tee "$RUNNER_TEMP/antigravity-combinations-review-tests.log"
+      - name: Reproduce the native tool loss on the previous submitted source
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          paths=(src/main/antigravity/antigravity-transcript-attempt-alignment.ts src/main/antigravity/antigravity-transcript-reconcile.ts)
+          trap 'git restore --source="$SOURCE_SHA" -- "${paths[@]}"' EXIT
+          git restore --source="$PREVIOUS_ALIGNMENT_SHA" -- "${paths[@]}"
+          set +e
+          node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts src/main/antigravity/antigravity-transcript-reconcile-failed-retry.test.ts src/main/antigravity/antigravity-transcript-reconcile-attempt-budget.test.ts --testNamePattern 'preserves a later native reply|keeps the durable journal unchanged' --maxWorkers=2 > "$RUNNER_TEMP/antigravity-combinations-review-before.log" 2>&1
+          regression_status=$?
+          set -e
+          cat "$RUNNER_TEMP/antigravity-combinations-review-before.log"
+          git restore --source="$SOURCE_SHA" -- "${paths[@]}"
+          trap - EXIT
+          test "$regression_status" -ne 0
+          python - <<'PY'
+          import os, re
+          from pathlib import Path
+          log = Path(os.environ["RUNNER_TEMP"], "antigravity-combinations-review-before.log").read_text()
+          log = re.sub(r'\x1b\[[0-9;]*m', '', log)
+          assert "Test Files  2 failed (2)" in log, log[-4000:]
+          assert "AssertionError: expected [] to deeply equal" in log and "following-check" in log and "sequence" in log, log[-4000:]
+          PY
+      - name: Reproduce the native retention regression on the PR parent
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          alignment=src/main/antigravity/antigravity-transcript-attempt-alignment.ts
+          trap 'git restore --source="$SOURCE_SHA" -- "$alignment"' EXIT
+          git restore --source="$NATIVE_RETENTION_BEFORE_SHA" -- "$alignment"
+          set +e
+          node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts src/main/antigravity/antigravity-transcript-reconcile-native-preservation.test.ts --maxWorkers=2 > "$RUNNER_TEMP/antigravity-native-preservation-before.log" 2>&1
+          regression_status=$?
+          set -e
+          cat "$RUNNER_TEMP/antigravity-native-preservation-before.log"
+          git restore --source="$SOURCE_SHA" -- "$alignment"
+          trap - EXIT
+          test "$regression_status" -ne 0
+          python - <<'PY_REPRO'
+          import os, re
+          from pathlib import Path
+          log = Path(os.environ["RUNNER_TEMP"], "antigravity-native-preservation-before.log").read_text()
+          log = re.sub(r'\x1b\[[0-9;]*m', '', log)
+          assert "Test Files  1 failed (1)" in log, log[-4000:]
+          assert "AssertionError" in log and "native-preservation.test.ts" in log, log[-4000:]
+          assert re.search(r'sequence[^\n]*13', log) and re.search(r'sequence[^\n]*15', log), log[-4000:]
+          PY_REPRO
+      - name: Verify conflicting retention refuses journal mutation
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          alignment=src/main/antigravity/antigravity-transcript-attempt-alignment.ts
+          trap 'git restore --source="$SOURCE_SHA" -- "$alignment"' EXIT
+          git restore --source="$SOURCE_PARENT" -- "$alignment"
+          set +e
+          node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts src/main/antigravity/antigravity-transcript-reconcile-failed-retry.test.ts --testNamePattern 'defers a rewind' --maxWorkers=2 > "$RUNNER_TEMP/antigravity-retention-conflict-before.log" 2>&1
+          regression_status=$?
+          set -e
+          cat "$RUNNER_TEMP/antigravity-retention-conflict-before.log"
+          git restore --source="$SOURCE_SHA" -- "$alignment"
+          trap - EXIT
+          test "$regression_status" -ne 0
+          python - <<'PY_CONFLICT'
+          import os, re
+          from pathlib import Path
+          log = Path(os.environ["RUNNER_TEMP"], "antigravity-retention-conflict-before.log").read_text()
+          log = re.sub(r'\x1b\[[0-9;]*m', '', log)
+          assert "Test Files  1 failed (1)" in log, log[-4000:]
+          assert "AssertionError" in log and "defers a rewind" in log, log[-4000:]
+          PY_CONFLICT
+      - name: Run original required changed-code gate
+        if: runner.os == 'Linux'
+        run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=1 --timeout=20 | tee "$RUNNER_TEMP/antigravity-combinations-review-changed-gate.log"
+      - name: Execute the unmodified pre-commit hook
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name "Orca validation"
+          git config user.email "validation@example.invalid"
+          git reset --soft "$BASE_SHA"
+          git commit -m "ci: validate Antigravity failed retry reconciliation" | tee "$RUNNER_TEMP/antigravity-combinations-review-pre-commit.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          git checkout --detach "$SOURCE_SHA"
+      - name: Verify unchanged production source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: antigravity-combinations-review-${{ runner.os }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/antigravity-combinations-review-changed-gate.log
+            ${{ runner.temp }}/antigravity-combinations-review-tests.log
+            ${{ runner.temp }}/antigravity-combinations-review-pre-commit.log
+            ${{ runner.temp }}/antigravity-combinations-review-before.log
+            ${{ runner.temp }}/antigravity-native-preservation-before.log
+            ${{ runner.temp }}/antigravity-retention-conflict-before.log
