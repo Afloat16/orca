@@ -701,7 +701,7 @@ describe('archive and compression races', () => {
       {
         onDirectoryListed: (dir) => {
           // Move the fork from sessions/ to archived_sessions/ right after readdir lists its dated dir.
-          if (!movedMidScan && dir === activeForkDirReal) {
+          if (!movedMidScan && realpathSync(dir) === activeForkDirReal) {
             movedMidScan = true
             renameSync(activeFork, archivedFork)
           }
