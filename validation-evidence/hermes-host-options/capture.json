@@ -1,0 +1,89 @@
+{
+  "status": "passed",
+  "method": "Playwright CDP screenshot of actual visible Electron on isolated Xvfb 1280x800x24",
+  "sourceSha": "95755a5d3bf03019f94d46dd021d7bb7b2841c61",
+  "sourceTree": "a721e4b28f408b323c3dd37c092f3541d2f83f36",
+  "baselineSource": "257cc7b8ee1b6494eb08aa49e042cc5fd62290a7",
+  "electronVersion": "45.6.1",
+  "chromeVersion": "156.0.8078.129",
+  "args": [
+    "--ozone-platform=x11",
+    "--disable-gpu",
+    "--force-device-scale-factor=1",
+    "--remote-debugging-port=0",
+    "/home/runner/work/_temp/hermes-visual/electron.cjs"
+  ],
+  "viewport": {
+    "width": 960,
+    "height": 540
+  },
+  "fixture": "isolated production NativeChatQueuedMessageCard; recorded host values; no full app journey claimed",
+  "component": "src/renderer/src/components/native-chat/queue/NativeChatQueuedMessageCard.tsx",
+  "componentSha256": "a7f88aaf6159a31a46a6296d3897f98a29976b81c00265a468be0a9b378d9a2d",
+  "productionCssSha256": "d20da8dcfb183126bc5bf87ea3d89e145b119ad1252bf262c16e8bae909122cc",
+  "provenance": {
+    "baselineSource": "257cc7b8ee1b6494eb08aa49e042cc5fd62290a7",
+    "fixedSource": "95755a5d3bf03019f94d46dd021d7bb7b2841c61",
+    "fixedTree": "a721e4b28f408b323c3dd37c092f3541d2f83f36",
+    "proofRun": "https://github.com/Afloat16/orca/actions/runs/49213675384",
+    "baseline": {
+      "name": "resting Hermes before any child",
+      "expected": "queue",
+      "actual": "inject",
+      "passed": false
+    },
+    "fixed": {
+      "name": "resting Hermes before any child",
+      "expected": "queue",
+      "actual": "queue",
+      "passed": true
+    },
+    "advertised": {
+      "name": "real ACP update advertises steer",
+      "expected": "inject",
+      "actual": "inject",
+      "passed": true
+    },
+    "scope": "These exact production host outputs were independently reproduced by the pinned CI baseline/fixed replay. They are synthetic fixture inputs, not values invented by the renderer fixture."
+  },
+  "fixturePorts": "English fallback translations and inactive ancillary/store ports; unexpected ancillary branches throw; real queued card/Button/Tooltip/rendering code and CSS are unchanged",
+  "captures": [
+    {
+      "name": "before",
+      "label": "Steer",
+      "proof": {
+        "state": "before",
+        "steering": "inject",
+        "interrupts": false,
+        "action": "steer",
+        "label": "Steer"
+      },
+      "size": {
+        "width": 960,
+        "height": 540
+      },
+      "path": "/home/runner/work/_temp/hermes-visual/before.png",
+      "bytes": 41631,
+      "sha256": "5b98881d9e37f2a7e1222b3609ed3e64a57ce6d1dd534f8b2836b38793bcb711"
+    },
+    {
+      "name": "after",
+      "label": "Interrupt & send",
+      "proof": {
+        "state": "after",
+        "steering": "queue",
+        "interrupts": true,
+        "action": "interrupt",
+        "label": "Interrupt & send"
+      },
+      "size": {
+        "width": 960,
+        "height": 540
+      },
+      "path": "/home/runner/work/_temp/hermes-visual/after.png",
+      "bytes": 43009,
+      "sha256": "665e80d2a8e0a7cfc879a998877ee1e52b24310ef8dd8be9a0bdc413047118f0"
+    }
+  ],
+  "errors": []
+}
