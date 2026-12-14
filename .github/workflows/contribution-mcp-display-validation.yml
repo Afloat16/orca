@@ -1,0 +1,97 @@
+name: Validate MCP App display preference
+
+on:
+  push:
+    branches: [validation/mcp-apps-display-preference-20261214]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      CI: 'true'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_MCP_SOURCE_COMMIT: 'ed8fa6f102c5647a195af581ac3059bcb88b18b2'
+      ORCA_MCP_SOURCE_TREE: 4cb2c9fdce13f5600ccc3459f996a03556637fde
+      ORCA_MCP_BASE: b86d1f4b342ed385e44714a9edd43e46d43cd761
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Preserve validation harness and verify exact production tree
+        shell: bash
+        run: |
+          cp -R .orca-mcp-display-validation "$RUNNER_TEMP/orca-mcp-display-validation"
+          printf 'ORCA_MCP_REPLAY_ROOT=%s\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          printf 'ORCA_MCP_VALIDATION=%s\n' "$RUNNER_TEMP/orca-mcp-display-validation" >> "$GITHUB_ENV"
+          git checkout --detach "$ORCA_MCP_SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^{tree})" = "$ORCA_MCP_SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$ORCA_MCP_BASE"
+          test -z "$(git status --porcelain)"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          node-version: '24'
+          native-runtime: none
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+      - name: Install mobile dependencies from the pinned lockfile
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Run original changed-file gate
+        run: pnpm check:changed --base="$ORCA_MCP_BASE" --maxWorkers=2 --timeout=30
+      - name: Verify the normal hook preserves the frozen tree
+        shell: bash
+        run: |
+          pnpm exec husky
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name Afloat
+          git config user.email ShuffleMonkey@163.com
+          git reset --soft "$ORCA_MCP_BASE"
+          GIT_TRACE2_EVENT="$ORCA_MCP_VALIDATION/pre-commit-trace.json" git commit -m 'feat(chat): let MCP Apps stay collapsed until opened'
+          test "$(git rev-parse HEAD^{tree})" = "$ORCA_MCP_SOURCE_TREE"
+          test -z "$(git status --porcelain)"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          rows = [json.loads(line) for line in Path(os.environ['ORCA_MCP_VALIDATION'], 'pre-commit-trace.json').read_text().splitlines()]
+          hooks = [row for row in rows if row.get('event') == 'child_start' and row.get('child_class') == 'hook' and row.get('hook_name') == 'pre-commit']
+          assert len(hooks) == 1, hooks
+          hook = hooks[0]
+          assert hook['argv'] == ['.husky/_/pre-commit'], hook
+          assert any(row.get('event') == 'child_exit' and row.get('sid') == hook['sid'] and row.get('child_id') == hook['child_id'] and row.get('code') == 0 for row in rows)
+          print('The unmodified normal pre-commit hook ran and exited successfully.')
+          PY
+          git checkout --detach "$ORCA_MCP_SOURCE_COMMIT"
+      - name: Install isolated reference SDK
+        shell: bash
+        run: npm install --prefix "$ORCA_MCP_VALIDATION/sdk" --ignore-scripts --no-audit --no-fund --save-exact ext-apps-v1@npm:@modelcontextprotocol/ext-apps@1.7.5
+      - name: Prepare isolated Electron display
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb libgtk-3-0 libnss3 libasound2t64 libgbm1 libxss1 libatk-bridge2.0-0
+          node config/scripts/electron-installation/platform-layout/install-electron-package-binary.mjs
+          electron_sandbox="$(node -p "require('node:path').join(require('node:path').dirname(require('electron')), 'chrome-sandbox')")"
+          sudo chown root:root "$electron_sandbox"
+          sudo chmod 4755 "$electron_sandbox"
+      - name: Capture actual component before and after in Electron
+        shell: bash
+        run: |
+          node "$ORCA_MCP_VALIDATION/mcp-display-visual/build.mjs"
+          xvfb-run --auto-servernum --server-args='-screen 0 1200x900x24' node "$ORCA_MCP_VALIDATION/mcp-display-visual/capture.mjs"
+      - name: Verify source remained unchanged
+        run: |
+          test "$(git rev-parse HEAD^{tree})" = "$ORCA_MCP_SOURCE_TREE"
+          git diff --exit-code
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: mcp-display-evidence
+          path: |
+            ${{ runner.temp }}/orca-mcp-display-validation/mcp-display-visual/evidence
+            ${{ runner.temp }}/orca-mcp-display-validation/pre-commit-trace.json
