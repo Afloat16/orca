@@ -74,7 +74,10 @@ jobs:
           ]
           if (report.numFailedTests !== 3 || report.numPassedTests !== 0 || failures.length !== 3 ||
               (report.numRuntimeErrorTestSuites ?? 0) !== 0 ||
-              names.some(name => !failures.some(t => t.fullName.includes(name) && t.failureMessages.some(m => m.includes('AssertionError'))))) {
+              names.some((name, index) => !failures.some(t => t.fullName.includes(name) && t.failureMessages.some(m =>
+                index === 2
+                  ? m.includes('promise resolved') && m.includes('instead of rejecting')
+                  : m.includes('AssertionError'))))) {
             throw new Error(JSON.stringify(report))
           }
           console.log('All three real-Git checkout-retention assertions fail on the previous source; candidate restored.')
