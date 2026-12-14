@@ -1,0 +1,82 @@
+name: Validate automation start directories
+
+on:
+  push:
+    branches: [validation/automation-start-dir-20261214]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      CI: 'true'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_START_DIR_SOURCE_COMMIT: '28db22cf4ab410e7a73836708872ff6dff34e402'
+      ORCA_START_DIR_SOURCE_TREE: f49862f62a27a1c810b62cbd057e64d391a4eec5
+      ORCA_START_DIR_BASE: 0e1c9341d879a778cd1dacd2be69f1cb47b08205
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Preserve validation harness and verify exact production tree
+        shell: bash
+        run: |
+          cp -R .orca-start-dir-validation "$RUNNER_TEMP/orca-start-dir-validation"
+          printf 'ORCA_START_DIR_REPLAY_ROOT=%s\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          printf 'ORCA_START_DIR_VALIDATION=%s\n' "$RUNNER_TEMP/orca-start-dir-validation" >> "$GITHUB_ENV"
+          git checkout --detach "$ORCA_START_DIR_SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^{tree})" = "$ORCA_START_DIR_SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$ORCA_START_DIR_BASE"
+          test -z "$(git status --porcelain)"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          node-version: '24'
+          native-runtime: none
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+      - name: Install mobile dependencies from the pinned lockfile
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Verify the regression fails against the original host
+        run: node "$ORCA_START_DIR_VALIDATION/start-dir-baseline-control.mjs"
+      - name: Run original changed-file gate
+        run: pnpm check:changed --base="$ORCA_START_DIR_BASE" --maxWorkers=2 --timeout=30
+      - name: Verify the normal hook preserves the frozen tree
+        shell: bash
+        run: |
+          pnpm exec husky
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name Afloat
+          git config user.email ShuffleMonkey@163.com
+          git reset --soft "$ORCA_START_DIR_BASE"
+          GIT_TRACE2_EVENT="$ORCA_START_DIR_VALIDATION/pre-commit-trace.json" git commit -m 'feat(automations): start agents in a workspace subfolder'
+          test "$(git rev-parse HEAD^{tree})" = "$ORCA_START_DIR_SOURCE_TREE"
+          test -z "$(git status --porcelain)"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          rows = [json.loads(line) for line in Path(os.environ['ORCA_START_DIR_VALIDATION'], 'pre-commit-trace.json').read_text().splitlines()]
+          hooks = [row for row in rows if row.get('event') == 'child_start' and row.get('child_class') == 'hook' and row.get('hook_name') == 'pre-commit']
+          assert len(hooks) == 1, hooks
+          hook = hooks[0]
+          assert hook['argv'] == ['.husky/_/pre-commit'], hook
+          assert any(row.get('event') == 'child_exit' and row.get('sid') == hook['sid'] and row.get('child_id') == hook['child_id'] and row.get('code') == 0 for row in rows)
+          print('The unmodified normal pre-commit hook ran and exited successfully.')
+          PY
+          git checkout --detach "$ORCA_START_DIR_SOURCE_COMMIT"
+      - name: Verify source remained unchanged
+        run: |
+          test "$(git rev-parse HEAD^{tree})" = "$ORCA_START_DIR_SOURCE_TREE"
+          git diff --exit-code
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: automation-start-dir-gates
+          path: |
+            ${{ runner.temp }}/orca-start-dir-validation/evidence
+            ${{ runner.temp }}/orca-start-dir-validation/pre-commit-trace.json
