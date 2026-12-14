@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { delimiter, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { expect, type Page } from '@stablyai/playwright-test'
@@ -29,7 +29,7 @@ type Run = {
   error?: string
 }
 type Automation = { id: string; startDir?: string | null; setupTrustHash?: string }
-type Probe = { kind: string; native: boolean; pid: number; cwd: string; mcpCwd: string }
+type Probe = { kind: string; native: boolean; pid: number; args: string[]; cwd: string; mcpCwd: string }
 
 test.use({
   minimumSeededWorktreeCount: 1,
@@ -40,6 +40,7 @@ async function rpc<T>(page: Page, method: string, params: Record<string, unknown
   const reply = await page.evaluate(async ({ method, params }) => {
     return window.api.runtime.call({ method, params })
   }, { method, params })
+  appendFileSync(join(evidence, 'rpc.jsonl'), `${JSON.stringify({ method, params, reply })}\n`)
   if (!reply.ok) throw new Error(`${method}: ${JSON.stringify(reply)}`)
   return reply.result as T
 }
@@ -49,10 +50,15 @@ function probes(): Probe[] {
     .filter((row) => row.kind === 'cwd-proof')
 }
 
+function chatProbes(): Probe[] {
+  return probes().filter((row) => row.native && row.args.some((arg) => arg.startsWith('--session-id=') || arg.startsWith('--resume=')))
+}
+
 async function start(page: Page, id: string, complete = true): Promise<Run> {
   const first = await rpc<{ run: Run }>(page, 'automation.runNow', { id })
   let current = first.run
-  await expect.poll(async () => {
+  try {
+    await expect.poll(async () => {
     current = (await rpc<{ run: Run }>(page, 'automation.runs', {
       automationId: id, runId: first.run.id
     })).run
@@ -60,7 +66,16 @@ async function start(page: Page, id: string, complete = true): Promise<Run> {
       throw new Error(`Automation failed: ${JSON.stringify(current)}`)
     }
     return current.status === 'completed' || (!complete && current.status === 'dispatched')
-  }, { timeout: 60_000 }).toBe(true)
+    }, { timeout: 60_000 }).toBe(true)
+  } catch (error) {
+    if (current.chatSessionId) {
+      const history = await rpc(page, 'agentSession.history', {
+        sessionId: current.chatSessionId, direction: 'tail', limit: 100
+      }).catch((historyError) => String(historyError))
+      writeFileSync(join(evidence, 'failed-chat-history.json'), JSON.stringify({ current, history }, null, 2))
+    }
+    throw error
+  }
   return current
 }
 
@@ -122,7 +137,7 @@ test('starts automation agents and their MCP child in the selected subfolder', a
   })).automation
   const initial = await start(orcaPage, created.id)
   const expected = phase === 'baseline' ? repoPath : join(repoPath, 'packages/app')
-  expect(probes().filter((row) => row.native).at(-1)).toMatchObject({ cwd: expected, mcpCwd: expected })
+  expect(chatProbes().at(-1)).toMatchObject({ cwd: expected, mcpCwd: expected })
   await activate(orcaPage, initial)
   await dismissSetupScriptPrompts(orcaPage)
   await expect(orcaPage.getByText('Agent start directory:', { exact: false }).last()).toBeVisible()
@@ -151,20 +166,22 @@ test('starts automation agents and their MCP child in the selected subfolder', a
   await cli(['automations', 'edit', created.id, '--start-dir', 'packages/lib'])
   const changed = await start(orcaPage, created.id)
   expect(changed.chatSessionId).not.toBe(initial.chatSessionId)
-  expect(probes().filter((row) => row.native).at(-1)).toMatchObject({
+  expect(chatProbes().at(-1)).toMatchObject({
     cwd: join(repoPath, 'packages/lib'), mcpCwd: join(repoPath, 'packages/lib')
   })
   await cli(['automations', 'edit', created.id, '--start-dir='])
   const cleared = await start(orcaPage, created.id)
   expect(cleared.chatSessionId).not.toBe(changed.chatSessionId)
-  expect(probes().filter((row) => row.native).at(-1)).toMatchObject({ cwd: repoPath, mcpCwd: repoPath })
+  expect(chatProbes().at(-1)).toMatchObject({ cwd: repoPath, mcpCwd: repoPath })
   const terminal = (await cli([
     'automations', 'create', '--name', 'Setup subproject', '--trigger', 'daily',
     '--prompt', 'Report the start directory.', '--provider', 'claude', '--repo', target.repo,
     '--workspace-mode', 'new-per-run', '--setup', 'run', '--start-dir', 'generated/app', '--disabled'
   ])).automation as Automation
   const setupHash = createHash('sha256').update(setup).digest('hex')
-  await rpc(orcaPage, 'automation.update', { id: terminal.id, updates: { setupTrustHash: setupHash } })
+  await rpc(orcaPage, 'automation.update', { id: terminal.id, updates: {
+    setupTrustHash: setupHash, launchSetupPatch: { surface: 'terminal' }
+  } })
   const setupRun = await start(orcaPage, terminal.id, false)
   const terminalProbe = probes().filter((row) => !row.native).at(-1)
   expect(terminalProbe).toBeDefined()

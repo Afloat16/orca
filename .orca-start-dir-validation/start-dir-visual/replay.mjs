@@ -24,8 +24,12 @@ try {
   })
   const log = `${result.stdout ?? ''}${result.stderr ?? ''}`
   writeFileSync(join(output, 'e2e.log'), log)
-  console.log(log)
-  copyFileSync(join(import.meta.dirname, 'launches.jsonl'), join(output, 'agent-launches.jsonl'))
+  console.log((result.stdout ?? '').slice(-20_000))
+  console.error((result.stderr ?? '').slice(-12_000))
+  for (const file of ['launches.jsonl', 'launches-inputs.jsonl', 'launches.jsonl.requests.jsonl']) {
+    const path = join(import.meta.dirname, file)
+    if (existsSync(path)) copyFileSync(path, join(output, file))
+  }
   assert.equal(result.status, 0, `${phase} actual-app replay failed: ${result.error ?? result.signal ?? ''}`)
   assert.ok(existsSync(join(output, 'chat-start-directory.png')))
 } finally {
