@@ -1,0 +1,211 @@
+name: Verify published automation surface CLI gate
+on:
+  push:
+    branches: [validate/automation-cli-surface-20261214]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      SOURCE_SHA: f57e74c76e807f2d697edf69774c51b9dce9e52e
+      SOURCE_TREE: eaf5ecf179463c686a7f9b13a4a94303fd605549
+      SOURCE_PARENT: 686e967358907240418952a416897afbd696274b
+      BASE_SHA: 257cc7b8ee1b6494eb08aa49e042cc5fd62290a7
+    steps:
+      - name: Checkout exact production source
+        uses: actions/checkout@v6
+        with:
+          ref: f57e74c76e807f2d697edf69774c51b9dce9e52e
+          fetch-depth: 16
+          persist-credentials: false
+      - name: Verify immutable source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$SOURCE_PARENT"
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git diff --exit-code
+          git diff --cached --exit-code
+          git show --no-patch --format='%H%n%T%n%P' HEAD | tee "$RUNNER_TEMP/orca-surface-source-before.log"
+      - name: Install frozen repository dependencies
+        uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: node
+          node-version: '24'
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Install frozen mobile dependencies
+        uses: ./.github/actions/install-mobile-dependencies
+      - name: Restore the existing production replay
+        run: |
+          mkdir -p .git/validation
+          cat > ".git/validation/surface-smoke.ts" <<'PROOF'
+          // One-off CLI/RPC/persistence smoke check. The transport is a fixture; no agent runs.
+          import assert from 'node:assert/strict'
+          import { readFileSync, writeFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          import { parseArgs, normalizeCommandPositionals, validateCommandAndFlags } from '../../src/cli/arguments/args'
+          import { AUTOMATION_COMMAND_SPECS } from '../../src/cli/specs/automations'
+          import { AUTOMATION_HANDLERS } from '../../src/cli/automations/automations'
+          import { RuntimeClient } from '../../src/cli/runtime/client'
+          import { AutomationCreate, AutomationUpdate } from '../../src/shared/rpc-contract/automations/automation-params'
+          import { getDefaultPersistedState } from '../../src/shared/orca-profiles/constants'
+          import { createAutomation, updateAutomation, listAutomations } from '../../src/main/persistence/scheduling-automations/automation-definition-operations'
+          import { formatAutomationShow } from '../../src/cli/automations/automation-format'
+          import { AUTOMATION_SURFACE_RUNTIME_CAPABILITY, AUTOMATION_EXTRA_AGENT_ARGS_RUNTIME_CAPABILITY } from '../../src/shared/automations/automation-runtime-capabilities'
+          
+          const state = getDefaultPersistedState('/fixture/home')
+          state.repos.push({ id: 'fixture-repo', path: '/fixture/repo', displayName: 'Fixture', badgeColor: 'blue', addedAt: 1 })
+          const diskFile = join(__dirname, 'surface-state.json')
+          const operations = { state, storageAuthority: 'desktop' as const, flush: () => writeFileSync(diskFile, JSON.stringify(state)), recordCreated: () => {} }
+          const client = new RuntimeClient('/fixture/home', undefined, null, null, 'orca')
+          let capabilities = [AUTOMATION_SURFACE_RUNTIME_CAPABILITY, AUTOMATION_EXTRA_AGENT_ARGS_RUNTIME_CAPABILITY]
+          let createdId = ''
+          let writes = 0
+          let lastParams: unknown
+          client.call = async (method, params) => {
+            let result: unknown
+            if (method === 'status.get') result = { capabilities }
+            else if (method === 'repo.show') result = { repo: state.repos[0] }
+            else if (method === 'automation.show') result = { automation: listAutomations(state).find(a => a.id === params.id) }
+            else if (method === 'automation.create') {
+              const input = AutomationCreate.parse(JSON.parse(JSON.stringify(params)))
+              lastParams = input
+              const automation = createAutomation(operations, { ...input, projectId: 'fixture-repo', timezone: input.timezone ?? 'UTC' })
+              createdId = automation.id
+              writes++
+              result = { automation }
+            } else if (method === 'automation.update') {
+              const input = AutomationUpdate.parse(JSON.parse(JSON.stringify(params)))
+              lastParams = input
+              result = { automation: updateAutomation(operations, input.id, input.updates) }
+              writes++
+            } else throw new Error(`Unexpected fixture RPC ${method}`)
+            return { id: 'fixture-request', ok: true, result, _meta: { runtimeId: 'fixture-host' } } as never
+          }
+          const emit = console.log
+          console.log = () => {}
+          const paths = AUTOMATION_COMMAND_SPECS.map(spec => spec.path)
+          async function run(argv: string[]) {
+            const parsed = normalizeCommandPositionals(AUTOMATION_COMMAND_SPECS, parseArgs(argv, paths, AUTOMATION_COMMAND_SPECS))
+            validateCommandAndFlags(AUTOMATION_COMMAND_SPECS, parsed)
+            await AUTOMATION_HANDLERS[parsed.commandPath.join(' ')]({ flags: parsed.flags, client, cwd: '/fixture/repo', json: true })
+          }
+          function saved() { return JSON.parse(readFileSync(diskFile, 'utf8')).automations.find(a => a.id === createdId) }
+          const create = ['automations', 'create', '--name', 'Surface smoke', '--provider', 'claude', '--repo', 'fixture-repo', '--trigger', 'hourly', '--prompt', 'Inspect fixture only', '--disabled']
+          
+          async function main() {
+          await run([...create, '--surface', 'chat'])
+          assert.equal(saved().surface, 'chat')
+          assert.equal(saved().enabled, false)
+          assert.deepEqual((lastParams as any).launchSetupPatch, { surface: 'chat' })
+          emit('PASS create --surface chat survives strict RPC parsing and the production persistence create operation')
+          emit(formatAutomationShow({ automation: listAutomations(state).find(a => a.id === createdId)! }).split('\n').slice(0, 5).join('\n'))
+          
+          await run(['automations', 'edit', createdId, '--name', 'Renamed'])
+          assert.equal(saved().surface, 'chat')
+          emit('PASS unrelated edit preserves Chat')
+          await run(['automations', 'edit', createdId, '--surface', 'terminal', '--extra-agent-args=--model sonnet'])
+          assert.equal(saved().surface, 'terminal')
+          assert.equal(saved().extraAgentArgs, '--model sonnet')
+          assert.deepEqual((lastParams as any).updates.launchSetupPatch, { surface: 'terminal', arguments: { kind: 'legacy-extras', value: '--model sonnet' } })
+          emit('PASS terminal and extra arguments share one valid launchSetupPatch')
+          await run(['automations', 'edit', createdId, '--surface', 'chat'])
+          assert.equal(saved().surface, 'chat')
+          assert.equal(saved().extraAgentArgs, '--model sonnet')
+          await run(['automations', 'edit', createdId, '--surface', 'terminal'])
+          assert.equal(saved().extraAgentArgs, '--model sonnet')
+          emit('PASS switching surfaces preserves saved terminal arguments')
+          await run(['automations', 'edit', createdId, '--surface', 'chat', '--extra-agent-args='])
+          assert.equal(saved().surface, 'chat')
+          assert.equal(saved().extraAgentArgs, undefined)
+          emit('PASS explicit empty arguments clears them while changing surface')
+          
+          for (const args of [['--surface', 'invalid'], ['--surface'], ['--surface', 'chat', '--extra-agent-args=--model sonnet']]) {
+            const before = writes
+            await assert.rejects(run(['automations', 'edit', createdId, ...args]))
+            assert.equal(writes, before)
+          }
+          emit('PASS invalid, missing and conflicting surface inputs refuse before mutation')
+          capabilities = []
+          const before = writes
+          await assert.rejects(run(['automations', 'edit', createdId, '--surface', 'terminal']), /too old for --surface/)
+          assert.equal(writes, before)
+          emit('PASS older host refuses explicit surface without mutation')
+          await run([...create, '--name', 'Legacy terminal'])
+          assert.equal(saved().surface, undefined)
+          emit('PASS omitted surface still creates a legacy Terminal automation on an older host')
+          
+          capabilities = [AUTOMATION_SURFACE_RUNTIME_CAPABILITY]
+          state.automations.find(a => a.id === createdId)!.bot = { botId: 'fixture-bot', runsIn: 'new', resultsTo: 'chat' }
+          await assert.rejects(run(['automations', 'edit', createdId, '--surface', 'terminal']), /bot always runs in Chat/)
+          await assert.rejects(run(['automations', 'create', '--name', 'Bot fixture', '--bot', 'fixture-bot', '--trigger', 'hourly', '--prompt', 'Inspect fixture only', '--surface', 'chat']), /--surface/)
+          emit('PASS bot create and edit refuse provider-only surface flags')
+          console.log = emit
+          emit('LIMIT: fixture transport + production CLI/RPC schemas/persistence functions; no desktop, provider, SSH daemon or SQLite lifecycle was launched.')
+          }
+          main().catch(error => { emit(error); process.exitCode = 1 })
+          PROOF
+      - name: Replay the existing production assertions
+        run: node --import tsx ".git/validation/surface-smoke.ts" 2>&1 | tee "$RUNNER_TEMP/orca-surface-replay.log"
+      - name: Run original complete changed-check gate
+        run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=1 --timeout=20 2>&1 | tee "$RUNNER_TEMP/orca-surface-changed-gate.log"
+      - name: Exercise the unmodified normal commit hook
+        run: |
+          git diff --exit-code
+          git diff --cached --exit-code
+          pnpm run prepare
+          test "$(git config core.hooksPath)" = .husky/_
+          test -x .husky/_/pre-commit
+          test "${HUSKY-}" != 0
+          git config user.name "Orca validation"
+          git config user.email "validation@example.invalid"
+          git reset --soft "$BASE_SHA"
+          test "$(git write-tree)" = "$SOURCE_TREE"
+          git diff --cached --name-only | tee "$RUNNER_TEMP/orca-surface-hook-staged-files.txt"
+          GIT_TRACE2_EVENT="$RUNNER_TEMP/orca-surface-hook-trace.jsonl" git commit -m "ci: validate published orca-surface source" 2>&1 | tee "$RUNNER_TEMP/orca-surface-hook.log"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$BASE_SHA"
+          python - <<'PY_HOOK'
+          import json, os
+          from pathlib import Path
+          rows = [json.loads(line) for line in Path(os.environ["RUNNER_TEMP"], "orca-surface-hook-trace.jsonl").read_text().splitlines()]
+          starts = [row for row in rows if row.get("event") == "child_start" and row.get("child_class") == "hook" and row.get("hook_name") == "pre-commit"]
+          assert len(starts) == 1, starts
+          start = starts[0]
+          assert start["argv"] == [".husky/_/pre-commit"], start
+          assert any(row.get("event") == "child_exit" and row.get("sid") == start["sid"] and row.get("child_id") == start["child_id"] and row.get("code") == 0 for row in rows)
+          print("Verified the unmodified pre-commit hook ran and exited 0.")
+          PY_HOOK
+          git checkout --detach "$SOURCE_SHA"
+      - name: Verify unchanged production source
+        if: always()
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$SOURCE_PARENT"
+          git diff --exit-code
+          git diff --cached --exit-code
+          git show --no-patch --format='%H%n%T%n%P' HEAD | tee "$RUNNER_TEMP/orca-surface-source-after.log"
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: orca-surface-complete-gate-Linux
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/orca-surface-source-before.log
+            ${{ runner.temp }}/orca-surface-replay.log
+            ${{ runner.temp }}/orca-surface-changed-gate.log
+            ${{ runner.temp }}/orca-surface-hook.log
+            ${{ runner.temp }}/orca-surface-hook-trace.jsonl
+            ${{ runner.temp }}/orca-surface-hook-staged-files.txt
+            ${{ runner.temp }}/orca-surface-source-after.log
