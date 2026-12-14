@@ -1,0 +1,64 @@
+name: Capture automation start directory behavior
+
+on:
+  push:
+    branches: [validation/automation-start-dir-visual-20261214]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      CI: 'true'
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_START_DIR_SOURCE_COMMIT: 28db22cf4ab410e7a73836708872ff6dff34e402
+      ORCA_START_DIR_SOURCE_TREE: f49862f62a27a1c810b62cbd057e64d391a4eec5
+      ORCA_START_DIR_BASE: 0e1c9341d879a778cd1dacd2be69f1cb47b08205
+      ORCA_E2E_FORWARD_APP_LOGS: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Preserve proof fixtures and verify exact source tree
+        shell: bash
+        run: |
+          cp -R .orca-start-dir-validation "$RUNNER_TEMP/orca-start-dir-validation"
+          printf 'ORCA_START_DIR_REPLAY_ROOT=%s\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+          printf 'ORCA_START_DIR_VALIDATION=%s\n' "$RUNNER_TEMP/orca-start-dir-validation" >> "$GITHUB_ENV"
+          git checkout --detach "$ORCA_START_DIR_SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^{tree})" = "$ORCA_START_DIR_SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$ORCA_START_DIR_BASE"
+          test -z "$(git status --porcelain)"
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          node-version: '24'
+          native-runtime: none
+          cache-pnpm-store: 'false'
+          cache-pnpm-verification: 'false'
+      - name: Prepare an isolated Electron display
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb libgtk-3-0 libnss3 libasound2t64 libgbm1 libxss1 libatk-bridge2.0-0
+          node config/scripts/electron-installation/platform-layout/install-electron-package-binary.mjs
+      - name: Replay baseline in the actual Orca app
+        shell: bash
+        run: xvfb-run --auto-servernum --server-args='-screen 0 1280x900x24' node "$ORCA_START_DIR_VALIDATION/start-dir-visual/replay.mjs" baseline
+      - name: Replay fixed Chat, CLI, setup and missing-folder behavior
+        shell: bash
+        run: xvfb-run --auto-servernum --server-args='-screen 0 1280x900x24' node "$ORCA_START_DIR_VALIDATION/start-dir-visual/replay.mjs" fixed
+      - name: Verify production source remained unchanged
+        run: |
+          test "$(git rev-parse HEAD^{tree})" = "$ORCA_START_DIR_SOURCE_TREE"
+          git diff --exit-code
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: automation-start-dir-visual-evidence
+          path: |
+            ${{ runner.temp }}/orca-start-dir-validation/start-dir-visual/evidence
+            test-results
