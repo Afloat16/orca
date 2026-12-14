@@ -1,4 +1,4 @@
-name: Verify bounded Antigravity attempt alignment
+name: Verify native preservation in Antigravity attempt alignment
 on:
   push:
     branches: [validate/antigravity-combinations-review-67071-20261213]
@@ -19,16 +19,17 @@ jobs:
         os: [ubuntu-24.04, windows-2025]
     env:
       ORCA_BACKGROUND_LAUNCH: '1'
-      SOURCE_SHA: 828535a987d8c0008e9c49758b3a7a57bad79723
-      SOURCE_PARENT: b8569920965c7c7aa1aaa0c1af6167768af44758
-      SOURCE_TREE: 78f2334c5874047fa208b0fb66b436a29bf2f870
+      SOURCE_SHA: 684b0fa39f9e7ea2252be01fb5eaaa0432a5ceca
+      SOURCE_PARENT: 828535a987d8c0008e9c49758b3a7a57bad79723
+      PREVIOUS_ALIGNMENT_SHA: b8569920965c7c7aa1aaa0c1af6167768af44758
+      SOURCE_TREE: 5d5cf64c74fd8c7606b69a6d86397f550b5f5dba
       BASE_SHA: 411fb501e9db17d25bebe339d28f9e47b4318572
     steps:
       - name: Checkout exact production source
         uses: actions/checkout@v6
         with:
-          ref: 828535a987d8c0008e9c49758b3a7a57bad79723
-          fetch-depth: 4
+          ref: 684b0fa39f9e7ea2252be01fb5eaaa0432a5ceca
+          fetch-depth: 5
           persist-credentials: false
       - name: Verify immutable source
         run: |
@@ -48,14 +49,14 @@ jobs:
         if: runner.os == 'Linux'
         uses: ./.github/actions/install-mobile-dependencies
       - name: Exercise real journal reopen and genuine rewind
-        run: pnpm test src/main/antigravity/antigravity-transcript-reconcile-failed-retry.test.ts src/main/antigravity/antigravity-transcript-reconcile-attempt-budget.test.ts src/main/antigravity/antigravity-transcript-reconcile.test.ts src/main/antigravity/antigravity-transcript-reconcile-safety.test.ts src/main/antigravity/antigravity-transcript-reconcile-unsettled-tail.test.ts src/main/antigravity/antigravity-transcript-reconcile-steer-group.test.ts src/main/antigravity/antigravity-transcript-reconcile-context-blocks.test.ts --maxWorkers=2 | tee "$RUNNER_TEMP/antigravity-combinations-review-tests.log"
+        run: pnpm test src/main/antigravity/antigravity-transcript-reconcile-native-preservation.test.ts src/main/antigravity/antigravity-transcript-reconcile-failed-retry.test.ts src/main/antigravity/antigravity-transcript-reconcile-attempt-budget.test.ts src/main/antigravity/antigravity-transcript-reconcile.test.ts src/main/antigravity/antigravity-transcript-reconcile-safety.test.ts src/main/antigravity/antigravity-transcript-reconcile-unsettled-tail.test.ts src/main/antigravity/antigravity-transcript-reconcile-steer-group.test.ts src/main/antigravity/antigravity-transcript-reconcile-context-blocks.test.ts --maxWorkers=2 | tee "$RUNNER_TEMP/antigravity-combinations-review-tests.log"
       - name: Reproduce the native tool loss on the previous submitted source
         if: runner.os == 'Linux'
         run: |
           git diff --exit-code
           paths=(src/main/antigravity/antigravity-transcript-attempt-alignment.ts src/main/antigravity/antigravity-transcript-reconcile.ts)
           trap 'git restore --source="$SOURCE_SHA" -- "${paths[@]}"' EXIT
-          git restore --source="$SOURCE_PARENT" -- "${paths[@]}"
+          git restore --source="$PREVIOUS_ALIGNMENT_SHA" -- "${paths[@]}"
           set +e
           node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts src/main/antigravity/antigravity-transcript-reconcile-failed-retry.test.ts src/main/antigravity/antigravity-transcript-reconcile-attempt-budget.test.ts --testNamePattern 'preserves a later native reply|keeps the durable journal unchanged' --maxWorkers=2 > "$RUNNER_TEMP/antigravity-combinations-review-before.log" 2>&1
           regression_status=$?
@@ -72,6 +73,30 @@ jobs:
           assert "Test Files  2 failed (2)" in log, log[-4000:]
           assert "AssertionError: expected [] to deeply equal" in log and "following-check" in log and "sequence" in log, log[-4000:]
           PY
+      - name: Reproduce the native retention regression on the PR parent
+        if: runner.os == 'Linux'
+        run: |
+          git diff --exit-code
+          alignment=src/main/antigravity/antigravity-transcript-attempt-alignment.ts
+          trap 'git restore --source="$SOURCE_SHA" -- "$alignment"' EXIT
+          git restore --source="$SOURCE_PARENT" -- "$alignment"
+          set +e
+          node config/scripts/test-runtime/execution-policy/run-vitest.mjs run --config config/vitest.config.ts src/main/antigravity/antigravity-transcript-reconcile-native-preservation.test.ts --maxWorkers=2 > "$RUNNER_TEMP/antigravity-native-preservation-before.log" 2>&1
+          regression_status=$?
+          set -e
+          cat "$RUNNER_TEMP/antigravity-native-preservation-before.log"
+          git restore --source="$SOURCE_SHA" -- "$alignment"
+          trap - EXIT
+          test "$regression_status" -ne 0
+          python - <<'PY_REPRO'
+          import os, re
+          from pathlib import Path
+          log = Path(os.environ["RUNNER_TEMP"], "antigravity-native-preservation-before.log").read_text()
+          log = re.sub(r'\x1b\[[0-9;]*m', '', log)
+          assert "Test Files  1 failed (1)" in log, log[-4000:]
+          assert "AssertionError" in log and "native-preservation.test.ts" in log, log[-4000:]
+          assert re.search(r'sequence[^\n]*13', log) and re.search(r'sequence[^\n]*15', log), log[-4000:]
+          PY_REPRO
       - name: Run original required changed-code gate
         if: runner.os == 'Linux'
         run: pnpm check:changed --base="$BASE_SHA" --maxWorkers=1 --timeout=20 | tee "$RUNNER_TEMP/antigravity-combinations-review-changed-gate.log"
@@ -109,4 +134,6 @@ jobs:
             ${{ runner.temp }}/antigravity-combinations-review-tests.log
             ${{ runner.temp }}/antigravity-combinations-review-pre-commit.log
             ${{ runner.temp }}/antigravity-combinations-review-before.log
+            ${{ runner.temp }}/antigravity-native-preservation-before.log
+
 
