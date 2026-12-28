@@ -60,6 +60,26 @@ describe('readTextOrFileFlag --<flag>-file saved by a Windows editor', () => {
     }
   })
 
+  it.each([
+    ['Windows-1252 JSON', '5b5b22636166e9225d5d'],
+    ['truncated UTF-16LE', 'fffe410042'],
+    ['unpaired UTF-16BE surrogate', 'feff0041d800']
+  ])('refuses %s before replacement characters can reach a write', async (_, hex) => {
+    const dir = await mkdtemp(join(tmpdir(), 'orca-body-encoding-'))
+    try {
+      const file = join(dir, 'rows.json')
+      await writeFile(file, Buffer.from(hex, 'hex'))
+      await expect(
+        readTextOrFileFlag(new Map([['values-file', file]]), dir, 'values', true)
+      ).rejects.toMatchObject({
+        code: 'invalid_argument',
+        message: expect.stringContaining('UTF-8')
+      })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('refuses a UTF-32 file instead of sending NULs between its letters', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'orca-body-bom-'))
     try {

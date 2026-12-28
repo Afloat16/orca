@@ -46,7 +46,19 @@ export async function readStdin(label: string): Promise<string> {
 
 /** File or stdin text in UTF-8, or UTF-16 with a BOM as Windows PowerShell 5.1 saves it. */
 export function decodeInputText(bytes: Uint8Array, source: string): string {
-  const text = decodeTextWithByteOrderMark(bytes)
+  // A replacement character can leave JSON valid while changing the value sent.
+  let text: string | undefined
+  try {
+    text = decodeTextWithByteOrderMark(bytes, { fatal: true })
+  } catch (error) {
+    if (!(error instanceof TypeError)) {
+      throw error
+    }
+    throw new RuntimeClientError(
+      'invalid_argument',
+      `${source} contains invalid text encoding. Save it as UTF-8 and try again.`
+    )
+  }
   if (text === undefined) {
     throw new RuntimeClientError(
       'invalid_argument',
